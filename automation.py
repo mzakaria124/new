@@ -629,37 +629,18 @@ def _save_storage_state_safely(context: Any, session_file: Path, log: Callable[[
 
 
 def _inject_window_label(page: Any, label: str) -> None:
-    """Prefix the browser tab/window title with `[label]` so multiple Muse windows are easy to identify."""
+    """Prefix the browser tab/window title once with `[label]` (zero observers/timers to avoid flicker)."""
     if not label:
         return
     tag = f"[{label}] "
     script = f"""
     (() => {{
         const tag = {json.dumps(tag)};
-        const apply = () => {{
-            if (!document.title.startsWith(tag)) {{
-                document.title = tag + (document.title || 'Muse AI');
-            }}
-        }};
-        apply();
-        const obs = new MutationObserver(apply);
-        const start = () => {{
-            const t = document.querySelector('title');
-            if (t) obs.observe(t, {{ childList: true }});
-            apply();
-        }};
-        if (document.readyState === 'loading') {{
-            document.addEventListener('DOMContentLoaded', start);
-        }} else {{
-            start();
+        if (!document.title.startsWith(tag)) {{
+            document.title = tag + (document.title || 'Muse AI');
         }}
-        setInterval(apply, 2000);
     }})();
     """
-    try:
-        page.add_init_script(script)
-    except Exception:
-        pass
     try:
         page.evaluate(script)
     except Exception:
@@ -992,6 +973,36 @@ def _launch_persistent_browser(
         return pw.chromium.launch_persistent_context(**common_kwargs)
 
 
+def _sync_context_cookies_quietly(
+    context: Any,
+    session_file: Path,
+    cookies_file: Optional[Path] = None,
+) -> bool:
+    """Refresh cookies via pure CDP `context.cookies()` (never `storage_state()`) to avoid window flicker."""
+    try:
+        cookies = context.cookies()
+        origins: list[Any] = []
+        if session_file.exists():
+            try:
+                existing = json.loads(session_file.read_text(encoding="utf-8"))
+                if isinstance(existing, dict) and isinstance(existing.get("origins"), list):
+                    origins = existing["origins"]
+            except Exception:
+                origins = []
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = session_file.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps({"cookies": cookies, "origins": origins}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp_path.replace(session_file)
+        if cookies_file is not None:
+            _export_cookies_safely(session_file, cookies_file, log=lambda _: None)
+        return True
+    except Exception:
+        return False
+
+
 def open_saved_muse_session(
     account_id_or_path: str | Path,
     muse_url: str = "https://muse.ai",
@@ -1001,7 +1012,7 @@ def open_saved_muse_session(
 ) -> None:
     """
     Open a saved Muse AI account using its lightweight `storage_state` JSON file.
-    Periodically refreshes `storage_state` while open so cookies stay up to date.
+    Periodically refreshes cookies quietly via pure CDP while open (zero window flicker).
     """
     session_file, resolved_label = _resolve_session_path(account_id_or_path, registry_file=registry_file)
     cookies_file = COOKIES_DIR / f"{session_file.stem}_cookies.json"
@@ -1017,7 +1028,6 @@ def open_saved_muse_session(
         try:
             context = browser.new_context(storage_state=str(session_file), no_viewport=True)
             page = context.new_page()
-            _inject_window_label(page, display_label)
             page.goto(muse_url or "https://muse.ai", wait_until="domcontentloaded")
             _inject_window_label(page, display_label)
             log(f"[{display_label}] Siap digunakan! Tutup jendela browser jika sudah selesai.")
@@ -1025,9 +1035,8 @@ def open_saved_muse_session(
             last_sync = time.time()
             while _is_context_alive(context):
                 time.sleep(0.5)
-                if time.time() - last_sync >= 15:
-                    if _save_storage_state_safely(context, session_file, log=lambda _: None):
-                        _export_cookies_safely(session_file, cookies_file, log=lambda _: None)
+                if time.time() - last_sync >= 45:
+                    _sync_context_cookies_quietly(context, session_file, cookies_file)
                     last_sync = time.time()
             _export_cookies_safely(session_file, cookies_file, log=lambda _: None)
             log(f"[{display_label}] Jendela browser ditutup.")

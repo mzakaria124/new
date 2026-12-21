@@ -1303,6 +1303,44 @@ class TestSecurityHardening(unittest.TestCase):
         self.assertEqual(mock_type.call_args_list[1][0][2], "222222")
         self.assertEqual(mock_click.call_count, 3)
 
+    def test_inject_window_label_is_one_shot_without_observer_or_interval(self) -> None:
+        page = MagicMock()
+        automation._inject_window_label(page, "Muse #001")
+        self.assertEqual(page.evaluate.call_count, 1)
+        page.add_init_script.assert_not_called()
+        script = page.evaluate.call_args[0][0]
+        self.assertNotIn("MutationObserver", script)
+        self.assertNotIn("setInterval", script)
+        self.assertIn("[Muse #001] ", script)
+
+    def test_sync_context_cookies_quietly_preserves_origins_without_storage_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            session_file = td_path / "sessions" / "muse-001.json"
+            cookies_file = td_path / "cookies" / "muse-001_cookies.json"
+            session_file.parent.mkdir(parents=True, exist_ok=True)
+            origins_payload = [{"origin": "https://muse.ai", "localStorage": []}]
+            session_file.write_text(
+                json.dumps({"cookies": [], "origins": origins_payload}),
+                encoding="utf-8",
+            )
+
+            ctx = MagicMock()
+            ctx.cookies.return_value = [
+                {"name": "sid", "value": "v", "domain": ".muse.ai", "path": "/"}
+            ]
+
+            ok = automation._sync_context_cookies_quietly(ctx, session_file, cookies_file)
+            self.assertTrue(ok)
+            ctx.cookies.assert_called_once()
+            ctx.storage_state.assert_not_called()
+
+            saved = json.loads(session_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["origins"], origins_payload)
+            self.assertEqual(len(saved["cookies"]), 1)
+            self.assertEqual(saved["cookies"][0]["name"], "sid")
+            self.assertTrue(cookies_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
