@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import argparse
 import random
-import re
-import string
 import sys
 import time
 from datetime import datetime
@@ -24,68 +22,12 @@ from automation import (
     BASE_DIR,
     DEFAULT_GMAIL_PROFILE_DIR,
     AutomationConfig,
+    generate_random_account_profile,
+    load_local_env,
     open_profile_for_setup,
+    pick_referral_code,
     run_automation,
 )
-
-# Import helpers from Muse.py when tkinter is available; fallback cleanly on headless Linux without python3-tk.
-try:
-    from Muse import (
-        generate_random_account_profile,
-        load_local_env,
-        pick_referral_code,
-    )
-except Exception:
-    _FIRST_NAMES_ID = [
-        "Adi", "Agus", "Andi", "Arif", "Bagas", "Bayu", "Bima", "Budi", "Cahyo", "Dani",
-        "Dedi", "Dimas", "Dwi", "Eko", "Fajar", "Farhan", "Feri", "Gilang", "Hadi", "Hendra",
-        "Ilham", "Indra", "Irfan", "Joko", "Kurniawan", "Lukman", "Maulana", "Nugroho", "Putra", "Rafi",
-        "Rahmat", "Raka", "Rendy", "Reza", "Rian", "Rizky", "Satria", "Sigit", "Teguh", "Wahyu",
-        "Ayu", "Citra", "Dewi", "Dian", "Eka", "Fitri", "Indah", "Intan", "Kartika", "Lestari",
-        "Maya", "Melati", "Nadia", "Nisa", "Putri", "Rahma", "Ratna", "Rina", "Sari", "Wulan",
-    ]
-    _LAST_NAMES_ID = [
-        "Pratama", "Saputra", "Wijaya", "Kusuma", "Santoso", "Hidayat", "Nugraha", "Permana", "Ramadhan", "Setiawan",
-        "Siregar", "Nasution", "Harahap", "Lubis", "Hakim", "Fauzi", "Mahendra", "Purnomo", "Gunawan", "Susanto",
-        "Wibowo", "Utama", "Kurnia", "Pangestu", "Suryadi", "Firmansyah", "Hartono", "Suharto", "Widodo", "Yulianto",
-        "Anggraini", "Puspita", "Maharani", "Sari", "Safitri", "Handayani", "Wulandari", "Rahmawati", "Ningsih", "Astuti",
-    ]
-
-    def load_local_env(env_path: Path | None = None) -> dict[str, str]:
-        target = env_path or (BASE_DIR / ".env")
-        values: dict[str, str] = {}
-        if not target.exists():
-            return values
-        for raw_line in target.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            values[key.strip()] = val.strip().strip('"').strip("'")
-        return values
-
-    def pick_referral_code(raw_codes: str) -> str:
-        codes = [c.strip().upper() for c in re.split(r"[,;\s]+", (raw_codes or "").strip()) if c.strip()]
-        if not codes:
-            return ""
-        return codes[0] if len(codes) == 1 else random.choice(codes)
-
-    def generate_random_account_profile() -> dict[str, str]:
-        first = random.choice(_FIRST_NAMES_ID).capitalize()
-        last = random.choice(_LAST_NAMES_ID).capitalize()
-        full_name = f"{first} {last}"
-        current_year = datetime.now().year
-        dob = f"{random.randint(current_year - 45, current_year - 21):04d}-{random.randint(1, 12):02d}-{random.randint(1, 28):02d}"
-        prefix = "".join(random.choices(string.ascii_lowercase, k=3))
-        digits = "".join(random.choices(string.digits, k=3))
-        password = f"{prefix.capitalize()}{digits}Muse@26!"
-        email = f"{first.lower()}.{last.lower()}{random.randint(10, 999)}@supplieronlineshop.web.id"
-        return {
-            "name": full_name,
-            "dob": dob,
-            "password": password,
-            "contact_email": email,
-        }
 
 
 def _log(msg: str) -> None:
@@ -179,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         while target_count == 0 or attempt < target_count:
             attempt += 1
-            profile = generate_random_account_profile()
+            profile = generate_random_account_profile(env_path=env_path)
             ref_code = pick_referral_code(referral_pool)
 
             _log(

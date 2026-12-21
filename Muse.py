@@ -35,17 +35,23 @@ from automation import (
     CREDIT_STATUS_EXHAUSTED,
     CREDIT_STATUS_OPTIONS,
     DEFAULT_PROFILE_DIR,
+    FIRST_NAMES_ID,
+    LAST_NAMES_ID,
     AutomationConfig,
     click_screen_point,
     delete_account_entry,
     delete_error_accounts,
     export_cookies_json,
+    generate_random_account_profile,
+    generate_strong_password,
     get_cursor_pos,
     import_cookies_json_account,
     load_accounts_registry,
+    load_local_env,
     open_profile_for_setup,
     open_saved_muse_session,
     parse_xy_coord,
+    pick_referral_code,
     run_automation,
     update_account_entry,
 )
@@ -139,21 +145,6 @@ def apply_dark_titlebar(window: tk.Misc) -> None:
         pass
 
 
-def load_local_env(env_path: Path | None = None) -> dict[str, str]:
-    """Parse key=value pairs from local .env file without external dependencies."""
-    target = env_path or (get_app_base_dir() / ".env")
-    values: dict[str, str] = {}
-    if not target.exists():
-        return values
-    for raw_line in target.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        values[key.strip()] = val.strip().strip('"').strip("'")
-    return values
-
-
 def save_local_env(values: dict[str, str], env_path: Path | None = None) -> Path:
     """Update key=value pairs in local .env file while preserving unrelated keys and comments."""
     target = env_path or (get_app_base_dir() / ".env")
@@ -181,16 +172,6 @@ def save_local_env(values: dict[str, str], env_path: Path | None = None) -> Path
     return target
 
 
-def pick_referral_code(raw_codes: str) -> str:
-    """Parse one or more referral codes (comma/semicolon/whitespace separated) and pick one at random."""
-    codes = [c.strip().upper() for c in re.split(r"[,;\s]+", (raw_codes or "").strip()) if c.strip()]
-    if not codes:
-        return ""
-    if len(codes) == 1:
-        return codes[0]
-    return random.choice(codes)
-
-
 def compute_loop_delay(min_raw: str, max_raw: str) -> tuple[int, int]:
     """Parse and clamp Auto-Loop IP-refresh delay range `(min_sec, max_sec)` safely."""
     try:
@@ -204,49 +185,6 @@ def compute_loop_delay(min_raw: str, max_raw: str) -> tuple[int, int]:
     min_s = max(1, min_s)
     max_s = max(min_s, max_s)
     return min_s, max_s
-
-
-def generate_random_account_profile() -> dict[str, str]:
-    """Generate a fresh random Indonesian name, adult DOB, password, and contact email."""
-    first = random.choice(FIRST_NAMES_ID).capitalize()
-    last = random.choice(LAST_NAMES_ID).capitalize()
-    full_name = f"{first} {last}"
-
-    current_year = datetime.now().year
-    birth_year = random.randint(current_year - 45, current_year - 21)
-    birth_month = random.randint(1, 12)
-    birth_day = random.randint(1, 28)
-    dob = f"{birth_year:04d}-{birth_month:02d}-{birth_day:02d}"
-
-    prefix = "".join(random.choices(string.ascii_lowercase, k=3))
-    digits = "".join(random.choices(string.digits, k=3))
-    password = f"{prefix.capitalize()}{digits}Muse@26!"
-
-    email_num = random.randint(10, 999)
-    email = f"{first.lower()}.{last.lower()}{email_num}@supplieronlineshop.web.id"
-    return {
-        "name": full_name,
-        "dob": dob,
-        "password": password,
-        "contact_email": email,
-    }
-
-
-FIRST_NAMES_ID = [
-    "Adi", "Agus", "Andi", "Arif", "Bagas", "Bayu", "Bima", "Budi", "Cahyo", "Dani",
-    "Dedi", "Dimas", "Dwi", "Eko", "Fajar", "Farhan", "Feri", "Gilang", "Hadi", "Hendra",
-    "Ilham", "Indra", "Irfan", "Joko", "Kurniawan", "Lukman", "Maulana", "Nugroho", "Putra", "Rafi",
-    "Rahmat", "Raka", "Rendy", "Reza", "Rian", "Rizky", "Satria", "Sigit", "Teguh", "Wahyu",
-    "Ayu", "Citra", "Dewi", "Dian", "Eka", "Fitri", "Indah", "Intan", "Kartika", "Lestari",
-    "Maya", "Melati", "Nadia", "Nisa", "Putri", "Rahma", "Ratna", "Rina", "Sari", "Wulan",
-]
-
-LAST_NAMES_ID = [
-    "Pratama", "Saputra", "Wijaya", "Kusuma", "Santoso", "Hidayat", "Nugraha", "Permana", "Ramadhan", "Setiawan",
-    "Siregar", "Nasution", "Harahap", "Lubis", "Hakim", "Fauzi", "Mahendra", "Purnomo", "Gunawan", "Susanto",
-    "Wibowo", "Utama", "Kurnia", "Pangestu", "Suryadi", "Firmansyah", "Hartono", "Suharto", "Widodo", "Yulianto",
-    "Anggraini", "Puspita", "Maharani", "Sari", "Safitri", "Handayani", "Wulandari", "Rahmawati", "Ningsih", "Astuti",
-]
 
 
 class MuseAutoRegisterApp:

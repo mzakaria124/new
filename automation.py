@@ -24,7 +24,9 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
+import string
 import subprocess
 import sys
 import threading
@@ -67,6 +69,109 @@ CREDIT_STATUS_OPTIONS = [
     CREDIT_STATUS_HOLD,
     CREDIT_STATUS_ERROR,
 ]
+
+ALLOWED_COOKIE_DOMAIN_SUFFIXES = ("muse.ai", "meta.com", "facebook.com")
+
+FIRST_NAMES_ID = [
+    "Adi", "Agus", "Andi", "Arif", "Bagas", "Bayu", "Bima", "Budi", "Cahyo", "Dani",
+    "Dedi", "Dimas", "Dwi", "Eko", "Fajar", "Farhan", "Feri", "Gilang", "Hadi", "Hendra",
+    "Ilham", "Indra", "Irfan", "Joko", "Kurniawan", "Lukman", "Maulana", "Nugroho", "Putra", "Rafi",
+    "Rahmat", "Raka", "Rendy", "Reza", "Rian", "Rizky", "Satria", "Sigit", "Teguh", "Wahyu",
+    "Ayu", "Citra", "Dewi", "Dian", "Eka", "Fitri", "Indah", "Intan", "Kartika", "Lestari",
+    "Maya", "Melati", "Nadia", "Nisa", "Putri", "Rahma", "Ratna", "Rina", "Sari", "Wulan",
+]
+
+LAST_NAMES_ID = [
+    "Pratama", "Saputra", "Wijaya", "Kusuma", "Santoso", "Hidayat", "Nugraha", "Permana", "Ramadhan", "Setiawan",
+    "Siregar", "Nasution", "Harahap", "Lubis", "Hakim", "Fauzi", "Mahendra", "Purnomo", "Gunawan", "Susanto",
+    "Wibowo", "Utama", "Kurnia", "Pangestu", "Suryadi", "Firmansyah", "Hartono", "Suharto", "Widodo", "Yulianto",
+    "Anggraini", "Puspita", "Maharani", "Sari", "Safitri", "Handayani", "Wulandari", "Rahmawati", "Ningsih", "Astuti",
+]
+
+_PASSWORD_SYMBOLS = "!@#$%^&*-_"
+_SYS_RNG = secrets.SystemRandom()
+
+
+def load_local_env(env_path: Optional[Path] = None) -> dict[str, str]:
+    """Parse key=value pairs from local .env file without external dependencies."""
+    target = env_path or (get_app_base_dir() / ".env")
+    values: dict[str, str] = {}
+    if not target.exists():
+        return values
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip('"').strip("'")
+    return values
+
+
+def pick_referral_code(raw_codes: str) -> str:
+    """Parse one or more referral codes (comma/semicolon/whitespace separated) and pick one at random."""
+    codes = [c.strip().upper() for c in re.split(r"[,;\s]+", (raw_codes or "").strip()) if c.strip()]
+    if not codes:
+        return ""
+    if len(codes) == 1:
+        return codes[0]
+    return secrets.choice(codes)
+
+
+def generate_strong_password(length: int = 16) -> str:
+    """Generate a cryptographically strong random password with mixed character classes."""
+    target_len = max(16, int(length))
+    required = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.digits),
+        secrets.choice(_PASSWORD_SYMBOLS),
+    ]
+    alphabet = string.ascii_uppercase + string.ascii_lowercase + string.digits + _PASSWORD_SYMBOLS
+    chars = required + [secrets.choice(alphabet) for _ in range(target_len - len(required))]
+    _SYS_RNG.shuffle(chars)
+    return "".join(chars)
+
+
+def generate_random_account_profile(
+    contact_domain: Optional[str] = None,
+    env_path: Optional[Path] = None,
+) -> dict[str, str]:
+    """Generate a fresh random Indonesian name, adult DOB, strong password, and contact email."""
+    first = secrets.choice(FIRST_NAMES_ID).capitalize()
+    last = secrets.choice(LAST_NAMES_ID).capitalize()
+    full_name = f"{first} {last}"
+
+    current_year = datetime.now().year
+    birth_year = _SYS_RNG.randint(current_year - 45, current_year - 21)
+    birth_month = _SYS_RNG.randint(1, 12)
+    birth_day = _SYS_RNG.randint(1, 28)
+    dob = f"{birth_year:04d}-{birth_month:02d}-{birth_day:02d}"
+
+    password = generate_strong_password(16)
+
+    domain_raw = (contact_domain or "").strip().lstrip("@")
+    if not domain_raw:
+        domain_raw = os.environ.get("CONTACT_EMAIL_DOMAIN", "").strip().lstrip("@")
+    if not domain_raw:
+        domain_raw = load_local_env(env_path).get("CONTACT_EMAIL_DOMAIN", "").strip().lstrip("@")
+    domain = domain_raw or "example.com"
+
+    email_num = _SYS_RNG.randint(10, 999)
+    email = f"{first.lower()}.{last.lower()}{email_num}@{domain}"
+    return {
+        "name": full_name,
+        "dob": dob,
+        "password": password,
+        "contact_email": email,
+    }
+
+
+def _is_allowed_cookie_domain(domain: str) -> bool:
+    """Return True iff cookie `domain` belongs to an allowed Muse/Meta suffix."""
+    host = (domain or "").strip().lower().lstrip(".")
+    if not host:
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_COOKIE_DOMAIN_SUFFIXES)
 
 
 @dataclass
@@ -112,17 +217,26 @@ def _format_rel_path(path: Optional[Path]) -> str:
 
 
 def load_accounts_registry(registry_file: Optional[Path] = None) -> list[dict[str, Any]]:
-    """Load saved Muse account records from JSON registry."""
+    """Load saved Muse account records from JSON registry; fail hard + backup on corruption."""
     target = registry_file or REGISTRY_FILE
     if not target.exists():
         return []
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return [item for item in data if isinstance(item, dict)]
-    except Exception:
-        pass
-    return []
+        if not isinstance(data, list):
+            raise ValueError(f"Root JSON bukan list (ditemukan: {type(data).__name__})")
+        return [item for item in data if isinstance(item, dict)]
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        backup_path = target.with_name(
+            f"{target.stem}.corrupt.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
+        )
+        try:
+            shutil.copy2(target, backup_path)
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Registry korup di {target}. Backup disimpan ke {backup_path}: {exc}"
+        ) from exc
 
 
 def save_accounts_registry(records: list[dict[str, Any]], registry_file: Optional[Path] = None) -> None:
@@ -173,7 +287,7 @@ def register_muse_account(
         "credit_status": credit_status,
         "email": email_display,
         "gmail_source": config.gmail_email,
-        "password": config.muse_password,
+        "password": "[REDACTED]" if config.muse_password else "",
         "muse_name": config.muse_name,
         "muse_dob": config.muse_dob,
         "referral_code": config.referral_code or "",
@@ -216,16 +330,21 @@ def update_account_entry(
     return updated
 
 
-def _unlink_record_session(rec: dict[str, Any]) -> None:
+def _unlink_record_session(rec: dict[str, Any], allowed_root: Optional[Path] = None) -> None:
     """Safely delete the session JSON and exported cookies JSON referenced by a registry record."""
+    root = (allowed_root or DATA_DIR).resolve()
     for key in ("session_file", "cookies_file"):
         rel = str(rec.get(key, "")).strip()
         if not rel or rel == "-":
             continue
         p = Path(rel)
         if not p.is_absolute():
-            p = BASE_DIR / p
+            p = (BASE_DIR / p).resolve()
+        else:
+            p = p.resolve()
         try:
+            if not p.is_relative_to(root):
+                continue
             if p.exists() and p.is_file():
                 p.unlink()
         except Exception:
@@ -250,7 +369,8 @@ def delete_account_entry(
         return False
     save_accounts_registry(kept, registry_file)
     if delete_session_file:
-        _unlink_record_session(removed)
+        allowed_root = registry_file.resolve().parent if registry_file else DATA_DIR.resolve()
+        _unlink_record_session(removed, allowed_root=allowed_root)
     return True
 
 
@@ -272,8 +392,9 @@ def delete_error_accounts(
         return 0
     save_accounts_registry(kept, registry_file)
     if delete_session_files:
+        allowed_root = registry_file.resolve().parent if registry_file else DATA_DIR.resolve()
         for rec in removed:
-            _unlink_record_session(rec)
+            _unlink_record_session(rec, allowed_root=allowed_root)
     return len(removed)
 
 
@@ -425,7 +546,7 @@ def import_cookies_json_account(
             continue
         name = str(c.get("name", "")).strip()
         domain = str(c.get("domain", "")).strip()
-        if not name or not domain:
+        if not name or not domain or not _is_allowed_cookie_domain(domain):
             continue
         expires_raw = c.get("expires", c.get("expirationDate", -1))
         try:
@@ -452,7 +573,9 @@ def import_cookies_json_account(
         )
 
     if not pw_cookies:
-        raise ValueError("Tidak ada cookie valid (wajib memiliki field 'name' dan 'domain').")
+        raise ValueError(
+            "Tidak ada cookie domain Muse/Meta yang valid (hanya muse.ai, meta.com, facebook.com yang diizinkan)."
+        )
 
     records = load_accounts_registry(registry_file)
     account_id, num = _next_account_id(records)
@@ -2430,8 +2553,9 @@ def save_account_record(
     clean_status = re.sub(r"\s+", " ", str(status)).replace("|", "/")
     session_label = _format_rel_path(session_file)
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    redacted_pass = "[REDACTED]" if config.muse_password else "-"
     row = (
-        f"| {ts} | {config.gmail_email} | {config.muse_password} | "
+        f"| {ts} | {config.gmail_email} | {redacted_pass} | "
         f"{config.muse_name} | {config.muse_dob} | {config.contact_email or '-'} | "
         f"{config.referral_code or '-'} | {session_label} | {clean_status} |\n"
     )

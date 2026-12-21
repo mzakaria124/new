@@ -5,14 +5,20 @@ Unit tests for Muse AI Auto-Register & Lightweight 100+ Account Manager (Playwri
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import Muse
-import app
 import automation
+
+try:
+    import Muse
+    import app
+except Exception:
+    Muse = None  # type: ignore[assignment]
+    app = None  # type: ignore[assignment]
 
 
 class TestAppHelpers(unittest.TestCase):
@@ -27,8 +33,10 @@ class TestAppHelpers(unittest.TestCase):
                 "INVALID_LINE_NO_EQUALS\n",
                 encoding="utf-8",
             )
-            parsed = Muse.load_local_env(env_file)
-            self.assertEqual(parsed, app.load_local_env(env_file))
+            parsed = automation.load_local_env(env_file)
+            if Muse is not None and app is not None:
+                self.assertEqual(parsed, Muse.load_local_env(env_file))
+                self.assertEqual(parsed, app.load_local_env(env_file))
             self.assertEqual(parsed["GMAIL_EMAIL"], "user@example.com")
             self.assertEqual(parsed["MUSE_REFERRAL_CODE"], "ABC123")
             self.assertEqual(parsed["SINGLE_QUOTED"], "hello")
@@ -36,9 +44,10 @@ class TestAppHelpers(unittest.TestCase):
 
     def test_load_local_env_missing_file_returns_empty(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            parsed = app.load_local_env(Path(td) / "nonexistent.env")
+            parsed = automation.load_local_env(Path(td) / "nonexistent.env")
             self.assertEqual(parsed, {})
 
+    @unittest.skipIf(Muse is None, "GUI/tkinter unavailable")
     def test_save_local_env_updates_keys_and_preserves_existing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             env_file = Path(td) / ".env"
@@ -60,7 +69,7 @@ class TestAppHelpers(unittest.TestCase):
             )
             raw = env_file.read_text(encoding="utf-8")
             self.assertIn("# Keep comment", raw)
-            parsed = Muse.load_local_env(env_file)
+            parsed = automation.load_local_env(env_file)
             self.assertEqual(parsed["GMAIL_EMAIL"], "demo.user@example.com")
             self.assertEqual(parsed["GMAIL_PASSWORD"], "TestPass@2026!")
             self.assertEqual(parsed["GMAIL_TOTP_SECRET"], "")
@@ -68,20 +77,21 @@ class TestAppHelpers(unittest.TestCase):
             self.assertEqual(parsed["VPN_EXTENSION_ID"], "abc123")
 
     def test_last_names_capitalized(self) -> None:
-        self.assertIn("Lubis", app.LAST_NAMES_ID)
-        for name in app.LAST_NAMES_ID:
+        self.assertIn("Lubis", automation.LAST_NAMES_ID)
+        for name in automation.LAST_NAMES_ID:
             self.assertTrue(name[0].isupper(), f"Expected capitalized last name: {name}")
 
     def test_pick_referral_code_supports_empty_single_and_random_multiple(self) -> None:
-        self.assertEqual(Muse.pick_referral_code(""), "")
-        self.assertEqual(Muse.pick_referral_code("   , ;  "), "")
-        self.assertEqual(Muse.pick_referral_code("rnnu1i"), "RNNU1I")
+        self.assertEqual(automation.pick_referral_code(""), "")
+        self.assertEqual(automation.pick_referral_code("   , ;  "), "")
+        self.assertEqual(automation.pick_referral_code("rnnu1i"), "RNNU1I")
         raw = "RNNU1I, abcd12; EFGH34  ijkl56"
         expected = {"RNNU1I", "ABCD12", "EFGH34", "IJKL56"}
-        seen = {Muse.pick_referral_code(raw) for _ in range(40)}
+        seen = {automation.pick_referral_code(raw) for _ in range(40)}
         self.assertTrue(seen.issubset(expected))
         self.assertGreaterEqual(len(seen), 2)
 
+    @unittest.skipIf(Muse is None, "GUI/tkinter unavailable")
     def test_compute_loop_delay_clamps_and_defaults(self) -> None:
         self.assertEqual(Muse.compute_loop_delay("10", "20"), (10, 20))
         self.assertEqual(Muse.compute_loop_delay("bad", "bad"), (10, 20))
@@ -142,11 +152,12 @@ class TestAppHelpers(unittest.TestCase):
         self.assertIsNone(automation.parse_xy_coord(""))
         self.assertIsNone(automation.parse_xy_coord("abc,123"))
 
-        with tempfile.TemporaryDirectory() as td:
-            env_file = Path(td) / ".env"
-            Muse.save_local_env({"HMA_REFRESH_XY": "1200,540"}, env_path=env_file)
-            loaded = Muse.load_local_env(env_file)
-            self.assertEqual(loaded["HMA_REFRESH_XY"], "1200,540")
+        if Muse is not None:
+            with tempfile.TemporaryDirectory() as td:
+                env_file = Path(td) / ".env"
+                Muse.save_local_env({"HMA_REFRESH_XY": "1200,540"}, env_path=env_file)
+                loaded = automation.load_local_env(env_file)
+                self.assertEqual(loaded["HMA_REFRESH_XY"], "1200,540")
 
     def test_submit_login_email_with_retry_recovers_from_hydration_wipe(self) -> None:
         page = MagicMock()
@@ -244,7 +255,7 @@ class TestAccountRegistryAndSessions(unittest.TestCase):
                 muse_dob="1995-05-10",
                 muse_password="pass1",
                 referral_code="RNNU1I",
-                contact_email="budi123@supplieronlineshop.web.id",
+                contact_email="budi123@example.com",
             )
             cfg2 = automation.AutomationConfig(
                 gmail_email="main@gmail.com",
@@ -253,7 +264,7 @@ class TestAccountRegistryAndSessions(unittest.TestCase):
                 muse_name="Sari Dewi",
                 muse_dob="1997-08-15",
                 muse_password="pass2",
-                contact_email="sari456@supplieronlineshop.web.id",
+                contact_email="sari456@example.com",
             )
 
             rec1 = automation.register_muse_account(cfg1, session_file=sess1, registry_file=reg_file)
@@ -304,7 +315,7 @@ class TestAccountRegistryAndSessions(unittest.TestCase):
                 muse_name="Test User",
                 muse_dob="1995-05-10",
                 muse_password="pass",
-                contact_email="t@supplieronlineshop.web.id",
+                contact_email="t@example.com",
             )
             automation.register_muse_account(base_cfg, session_file=s1, credit_status=automation.CREDIT_STATUS_ACTIVE, registry_file=reg_file)
             automation.register_muse_account(base_cfg, session_file=s2, credit_status=automation.CREDIT_STATUS_ERROR, registry_file=reg_file)
@@ -390,7 +401,7 @@ class TestAccountRegistryAndSessions(unittest.TestCase):
                 muse_name="Cookie User",
                 muse_dob="1995-05-10",
                 muse_password="pass",
-                contact_email="c@supplieronlineshop.web.id",
+                contact_email="c@example.com",
             )
             rec = automation.register_muse_account(
                 cfg,
@@ -513,7 +524,7 @@ class TestAutomationHelpers(unittest.TestCase):
                 totp_secret="JBSWY3DPEHPK3PXP",
                 muse_name="Budi Santoso",
                 muse_dob="1995-05-10",
-                muse_password="Abc123Muse@26!",
+                muse_password="SuperSecret!99",
                 referral_code="REF123",
                 contact_email="budi@example.com",
             )
@@ -531,6 +542,8 @@ class TestAutomationHelpers(unittest.TestCase):
             self.assertIn("Session JSON", content)
             self.assertIn("data/sessions/muse-001.json", content)
             self.assertIn("test@gmail.com", content)
+            self.assertNotIn("SuperSecret!99", content)
+            self.assertIn("[REDACTED]", content)
             self.assertIn("ERROR: line1 line2 / pipe", content)
             self.assertEqual(len(content.splitlines()), 5)
 
@@ -758,7 +771,7 @@ class TestAutomationHelpers(unittest.TestCase):
                 muse_context=muse_context,
                 muse_page=muse_page,
                 gmail_email="old@gmail.com",
-                contact_email="new@supplieronlineshop.web.id",
+                contact_email="new@example.com",
                 get_gmail_context=MagicMock(),
                 log=logs.append,
             )
@@ -982,7 +995,7 @@ class TestAutomationHelpers(unittest.TestCase):
                 muse_dob="1995-05-10",
                 muse_password="pass",
                 referral_code="",
-                contact_email="new@supplieronlineshop.web.id",
+                contact_email="new@example.com",
                 gmail_profile_dir=Path(td) / "gmail",
                 keep_browser_open=False,
             )
@@ -1019,6 +1032,7 @@ class TestAutomationHelpers(unittest.TestCase):
             self.assertTrue(res.startswith("PARTIAL:"))
             self.assertEqual(mock_reg.call_args.kwargs["credit_status"], automation.CREDIT_STATUS_HOLD)
 
+    @unittest.skipIf(Muse is None, "GUI/tkinter unavailable")
     def test_format_elapsed_timer(self) -> None:
         self.assertEqual(Muse.MuseAutoRegisterApp._format_elapsed(0), "00:00")
         self.assertEqual(Muse.MuseAutoRegisterApp._format_elapsed(98), "01:38")
@@ -1027,18 +1041,22 @@ class TestAutomationHelpers(unittest.TestCase):
     def test_get_app_base_dir_supports_normal_and_frozen_mode(self) -> None:
         expected_dir = Path(__file__).resolve().parent
         self.assertEqual(automation.get_app_base_dir(), expected_dir)
-        self.assertEqual(Muse.get_app_base_dir(), expected_dir)
+        if Muse is not None:
+            self.assertEqual(Muse.get_app_base_dir(), expected_dir)
 
         with tempfile.TemporaryDirectory() as td:
             fake_exe = Path(td) / "Muse.exe"
             with (
                 patch.object(automation.sys, "frozen", True, create=True),
                 patch.object(automation.sys, "executable", str(fake_exe)),
-                patch.object(Muse.sys, "frozen", True, create=True),
-                patch.object(Muse.sys, "executable", str(fake_exe)),
             ):
                 self.assertEqual(automation.get_app_base_dir(), fake_exe.resolve().parent)
-                self.assertEqual(Muse.get_app_base_dir(), fake_exe.resolve().parent)
+                if Muse is not None:
+                    with (
+                        patch.object(Muse.sys, "frozen", True, create=True),
+                        patch.object(Muse.sys, "executable", str(fake_exe)),
+                    ):
+                        self.assertEqual(Muse.get_app_base_dir(), fake_exe.resolve().parent)
 
     def test_cross_platform_linux_guards_and_chrome_discovery(self) -> None:
         with (
@@ -1058,6 +1076,139 @@ class TestAutomationHelpers(unittest.TestCase):
         self.assertEqual(args.delay_min, 5)
         self.assertEqual(args.delay_max, 12)
         self.assertEqual(args.referral, "ABC123")
+
+
+class TestSecurityHardening(unittest.TestCase):
+    def test_f02_register_muse_account_redacts_password(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            reg_file = Path(td) / "accounts_registry.json"
+            sess_file = Path(td) / "sessions" / "muse-001.json"
+            cfg = automation.AutomationConfig(
+                gmail_email="main@example.com",
+                gmail_password="pw",
+                totp_secret="",
+                muse_name="Budi Santoso",
+                muse_dob="1995-05-10",
+                muse_password="TopSecretPassword!42",
+                contact_email="budi@example.com",
+            )
+            rec = automation.register_muse_account(cfg, session_file=sess_file, registry_file=reg_file)
+            self.assertEqual(rec["password"], "[REDACTED]")
+            raw = reg_file.read_text(encoding="utf-8")
+            self.assertNotIn("TopSecretPassword!42", raw)
+            self.assertIn("[REDACTED]", raw)
+
+    def test_f03_generate_strong_password_entropy_and_classes(self) -> None:
+        symbols = set("!@#$%^&*-_")
+        seen: set[str] = set()
+        for _ in range(10):
+            pw = automation.generate_strong_password()
+            self.assertGreaterEqual(len(pw), 16)
+            self.assertTrue(any(c.isupper() for c in pw))
+            self.assertTrue(any(c.islower() for c in pw))
+            self.assertTrue(any(c.isdigit() for c in pw))
+            self.assertTrue(any(c in symbols for c in pw))
+            self.assertNotIn("Muse@" + "26!", pw)
+            seen.add(pw)
+        self.assertGreaterEqual(len(seen), 9)
+
+    def test_f04_contact_email_domain_from_env_and_default_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_file = Path(td) / ".env"
+            env_file.write_text("CONTACT_EMAIL_DOMAIN=custom-domain.test\n", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("CONTACT_EMAIL_DOMAIN", None)
+                prof_env = automation.generate_random_account_profile(env_path=env_file)
+                self.assertTrue(prof_env["contact_email"].endswith("@custom-domain.test"))
+
+                missing_env = Path(td) / "missing.env"
+                prof_default = automation.generate_random_account_profile(env_path=missing_env)
+                self.assertTrue(prof_default["contact_email"].endswith("@example.com"))
+
+        base = Path(__file__).resolve().parent
+        private_dom = "supplieronline" + "shop.web.id"
+        for fname in ("automation.py", "Muse.py", "cli_register.py", "app.py"):
+            src = (base / fname).read_text(encoding="utf-8")
+            self.assertNotIn(private_dom, src, f"Hardcoded private domain found in {fname}")
+
+    def test_f05_load_accounts_registry_fails_hard_and_backs_up_corrupt_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            reg_file = td_path / "accounts_registry.json"
+            reg_file.write_text("{corrupt json!!!", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                automation.load_accounts_registry(reg_file)
+            backups = list(td_path.glob("accounts_registry.corrupt.*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), "{corrupt json!!!")
+
+            # Non-list JSON root also raises RuntimeError + creates backup
+            reg_obj = td_path / "obj_registry.json"
+            reg_obj.write_text('{"not": "a list"}', encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                automation.load_accounts_registry(reg_obj)
+            obj_backups = list(td_path.glob("obj_registry.corrupt.*.bak"))
+            self.assertEqual(len(obj_backups), 1)
+
+    def test_f06_unlink_path_traversal_guard_and_cookie_domain_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            data_root = td_path / "data"
+            data_root.mkdir(parents=True, exist_ok=True)
+            outside_file = td_path / "outside_secret.txt"
+            outside_file.write_text("do not delete", encoding="utf-8")
+            inside_file = data_root / "muse-001.json"
+            inside_file.write_text("{}", encoding="utf-8")
+
+            # Absolute path outside allowed_root and relative traversal must NOT be deleted
+            automation._unlink_record_session(
+                {
+                    "session_file": str(outside_file),
+                    "cookies_file": str(data_root / ".." / "outside_secret.txt"),
+                },
+                allowed_root=data_root,
+            )
+            self.assertTrue(outside_file.exists())
+
+            # Inside allowed_root IS deleted
+            automation._unlink_record_session(
+                {"session_file": str(inside_file)},
+                allowed_root=data_root,
+            )
+            self.assertFalse(inside_file.exists())
+
+            # Cookie domain allowlist: skip evil.com, accept .muse.ai / .meta.com
+            reg_file = data_root / "accounts_registry.json"
+            sess_dir = data_root / "sessions"
+            cookies_dir = data_root / "cookies"
+            mixed_payload = json.dumps(
+                [
+                    {"name": "evil_tok", "value": "bad", "domain": ".evil.com", "path": "/"},
+                    {"name": "muse_tok", "value": "good", "domain": ".muse.ai", "path": "/"},
+                    {"name": "meta_tok", "value": "good2", "domain": ".meta.com", "path": "/"},
+                ]
+            )
+            rec = automation.import_cookies_json_account(
+                label="Allowlist Test",
+                raw_cookies_json=mixed_payload,
+                registry_file=reg_file,
+                sessions_dir=sess_dir,
+                cookies_dir=cookies_dir,
+            )
+            saved_state = json.loads((sess_dir / f"{rec['id']}.json").read_text(encoding="utf-8"))
+            domains = [c["domain"] for c in saved_state["cookies"]]
+            self.assertEqual(domains, [".muse.ai", ".meta.com"])
+
+            # All-evil payload raises ValueError
+            evil_only = json.dumps([{"name": "evil_tok", "value": "bad", "domain": "evil.com"}])
+            with self.assertRaises(ValueError):
+                automation.import_cookies_json_account(
+                    label="Evil Only",
+                    raw_cookies_json=evil_only,
+                    registry_file=reg_file,
+                    sessions_dir=sess_dir,
+                    cookies_dir=cookies_dir,
+                )
 
 
 if __name__ == "__main__":
