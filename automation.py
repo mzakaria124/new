@@ -2653,6 +2653,123 @@ def _submit_login_email_with_retry(
     return True
 
 
+def _submit_login_otp_with_retry(
+    muse_page: Any,
+    initial_otp: str,
+    fetch_otp_fn: Callable[[set[str]], Optional[str]],
+    log: Callable[[str], None] = print,
+    max_code_attempts: int = 2,
+) -> Optional[str]:
+    """
+    Fill and submit the 6-digit Muse login OTP with protection against:
+      1. Auto-submit race (waiting 1.0s after typing before clicking Confirm).
+      2. Stale/expired Confirm glitch (retrying a 2nd Confirm click when still visible).
+      3. Truly stale/rejected OTP (fetching a newer OTP from Gmail with `exclude_otps` and
+         clicking Resend if needed).
+    """
+    otp_selectors = [
+        'input[aria-label="6-digit security code"]',
+        'input[autocomplete="one-time-code"]',
+    ]
+    confirm_selectors = [
+        'button[data-pel-click="login_otp_confirm_click"]',
+        'button:has-text("Confirm")',
+        'button[type="submit"]',
+    ]
+    resend_selectors = [
+        'button:has-text("Resend")',
+        'button:has-text("Send new code")',
+        'button:has-text("Send code again")',
+    ]
+    error_phrases = (
+        "incorrect or has expired",
+        "code is incorrect",
+        "code has expired",
+        "invalid code",
+        "expired code",
+    )
+
+    def _is_otp_input_visible() -> bool:
+        for sel in otp_selectors:
+            try:
+                if muse_page.locator(sel).first.is_visible(timeout=250):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _has_otp_error() -> bool:
+        try:
+            body_text = muse_page.evaluate(
+                "() => ((document.body && document.body.innerText) || '').toLowerCase()"
+            )
+            if not isinstance(body_text, str):
+                return False
+            return any(phrase in body_text for phrase in error_phrases)
+        except Exception:
+            return False
+
+    current_otp = (initial_otp or "").strip()
+    tried_otps: set[str] = set()
+
+    for attempt in range(max(1, max_code_attempts)):
+        if not current_otp:
+            break
+        try:
+            muse_page.bring_to_front()
+        except Exception:
+            pass
+
+        # Clear any leftover digits before typing
+        for sel in otp_selectors:
+            try:
+                loc = muse_page.locator(sel).first
+                if loc.is_visible(timeout=250):
+                    loc.fill("", timeout=1500)
+                    break
+            except Exception:
+                continue
+
+        _try_type_first(muse_page, otp_selectors, current_otp, timeout_ms=4000)
+
+        # Wait 1.0s for React state settle; some flows auto-submit on the 6th digit
+        time.sleep(1.0)
+        if not _is_otp_input_visible():
+            log(f"OTP {current_otp} ter-submit otomatis oleh halaman (tidak perlu klik Confirm ganda).")
+            return current_otp
+
+        # 1st Confirm click
+        _try_click_first(muse_page, confirm_selectors, timeout_ms=3000)
+        time.sleep(1.8)
+        if not _is_otp_input_visible():
+            return current_otp
+
+        # Still visible (including transient 'incorrect or has expired') -> retry Confirm a 2nd time
+        log(f"Form OTP masih terlihat setelah klik Confirm #1 (percobaan kode #{attempt + 1}) — mencoba klik Confirm #2...")
+        time.sleep(1.0)
+        _try_click_first(muse_page, confirm_selectors, timeout_ms=3000)
+        time.sleep(2.0)
+        if not _is_otp_input_visible():
+            return current_otp
+
+        # Still stuck on OTP -> fetch a fresher OTP from Gmail (and click Resend if needed)
+        if attempt + 1 < max_code_attempts:
+            tried_otps.add(current_otp)
+            log(f"OTP {current_otp} ditolak/kadaluarsa — memeriksa OTP terbaru di Gmail (exclude: {sorted(tried_otps)})...")
+            fresh_otp = fetch_otp_fn(set(tried_otps))
+            if (not fresh_otp or fresh_otp.strip() in tried_otps) and (_has_otp_error() or _is_otp_input_visible()):
+                log("Belum ada OTP baru di Gmail — mencoba klik tombol Resend...")
+                if _try_click_first(muse_page, resend_selectors, timeout_ms=2500):
+                    time.sleep(2.0)
+                fresh_otp = fetch_otp_fn(set(tried_otps))
+            if fresh_otp and fresh_otp.strip() not in tried_otps:
+                current_otp = fresh_otp.strip()
+                continue
+            break
+
+    return current_otp
+
+
 def _fill_finish_account_form(
     muse_page: Any,
     first_name: str,
@@ -2833,20 +2950,14 @@ def run_automation(
                 ).first.wait_for(state="visible", timeout=8000)
                 otp = fetch_latest_otp_from_gmail(get_gmail_context(), log=log)
                 if otp:
-                    signup_otp = otp
-                    muse_page.bring_to_front()
-                    _try_type_first(
+                    signup_otp = _submit_login_otp_with_retry(
                         muse_page,
-                        ['input[aria-label="6-digit security code"]', 'input[autocomplete="one-time-code"]'],
-                        otp,
-                        timeout_ms=4000,
+                        initial_otp=otp,
+                        fetch_otp_fn=lambda tried: fetch_latest_otp_from_gmail(
+                            get_gmail_context(), log=log, exclude_otps=tried
+                        ),
+                        log=log,
                     )
-                    _try_click_first(
-                        muse_page,
-                        ['button[data-pel-click="login_otp_confirm_click"]', 'button:has-text("Confirm")', 'button[type="submit"]'],
-                        timeout_ms=3000,
-                    )
-                    time.sleep(1.5)
             except Exception:
                 log("Input OTP Muse AI tidak muncul, melanjutkan...")
 

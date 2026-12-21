@@ -1210,6 +1210,99 @@ class TestSecurityHardening(unittest.TestCase):
                     cookies_dir=cookies_dir,
                 )
 
+    def test_submit_login_otp_autosubmit_skips_confirm_click(self) -> None:
+        page = MagicMock()
+        otp_inp = MagicMock()
+        # Visible during clear check, then disappears after 1.0s settle (auto-submitted)
+        otp_inp.is_visible.side_effect = [True, False, False]
+        page.locator.return_value.first = otp_inp
+
+        fetch_fn = MagicMock()
+        logs: list[str] = []
+        with (
+            patch("automation.time.sleep"),
+            patch("automation._try_type_first", return_value=True) as mock_type,
+            patch("automation._try_click_first", return_value=True) as mock_click,
+        ):
+            res = automation._submit_login_otp_with_retry(
+                page,
+                initial_otp="123456",
+                fetch_otp_fn=fetch_fn,
+                log=logs.append,
+            )
+
+        self.assertEqual(res, "123456")
+        mock_type.assert_called_once()
+        mock_click.assert_not_called()
+        fetch_fn.assert_not_called()
+
+    def test_submit_login_otp_retries_second_confirm_click_on_expired_error(self) -> None:
+        page = MagicMock()
+        # Visibility checks: clear(1), after-type(1), after-confirm#1(1), after-confirm#2(0 -> hidden across both selectors)
+        vis_states = [True, True, True, False, False]
+        otp_inp = MagicMock()
+        otp_inp.is_visible.side_effect = vis_states
+        page.locator.return_value.first = otp_inp
+        page.evaluate.return_value = "that code is incorrect or has expired."
+
+        fetch_fn = MagicMock()
+        logs: list[str] = []
+        with (
+            patch("automation.time.sleep"),
+            patch("automation._try_type_first", return_value=True) as mock_type,
+            patch("automation._try_click_first", return_value=True) as mock_click,
+        ):
+            res = automation._submit_login_otp_with_retry(
+                page,
+                initial_otp="654321",
+                fetch_otp_fn=fetch_fn,
+                log=logs.append,
+            )
+
+        self.assertEqual(res, "654321")
+        self.assertEqual(mock_type.call_count, 1)
+        self.assertEqual(mock_click.call_count, 2)
+        fetch_fn.assert_not_called()
+
+    def test_submit_login_otp_fetches_newer_otp_when_stale_code_rejected(self) -> None:
+        page = MagicMock()
+        # Attempt 1: clear(True), after-type(True), after-confirm#1(True), after-confirm#2(True)
+        # Attempt 2: clear(True), after-type(True), after-confirm#1(False, False -> hidden!)
+        otp_inp = MagicMock()
+        otp_inp.is_visible.side_effect = [
+            True, True, True, True,
+            True, True, False, False,
+        ]
+        page.locator.return_value.first = otp_inp
+        page.evaluate.return_value = "that code is incorrect or has expired."
+
+        seen_excluded: list[set[str]] = []
+
+        def fake_fetch(tried: set[str]) -> str:
+            seen_excluded.append(set(tried))
+            return "222222"
+
+        logs: list[str] = []
+        with (
+            patch("automation.time.sleep"),
+            patch("automation._try_type_first", return_value=True) as mock_type,
+            patch("automation._try_click_first", return_value=True) as mock_click,
+        ):
+            res = automation._submit_login_otp_with_retry(
+                page,
+                initial_otp="111111",
+                fetch_otp_fn=fake_fetch,
+                log=logs.append,
+                max_code_attempts=2,
+            )
+
+        self.assertEqual(res, "222222")
+        self.assertEqual(seen_excluded, [{"111111"}])
+        self.assertEqual(mock_type.call_count, 2)
+        self.assertEqual(mock_type.call_args_list[0][0][2], "111111")
+        self.assertEqual(mock_type.call_args_list[1][0][2], "222222")
+        self.assertEqual(mock_click.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
