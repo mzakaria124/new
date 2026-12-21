@@ -1,0 +1,14 @@
+.env
+profiles/
+data/
+dist/
+build/
+downloaded_files/
+*.exe
+*.spec
+GoogleChromePortable/
+extensions/
+__pycache__/
+*.pyc
+.venv/
+venv/
