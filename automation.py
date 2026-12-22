@@ -1001,6 +1001,17 @@ def open_profile_for_setup(
     log("Browser profil Gmail ditutup.")
 
 
+def _windows_anti_flicker_args() -> list[str]:
+    """Disable DirectComposition/GPU compositing on Windows headed Chrome to stop Intel HD MPO flicker."""
+    if sys.platform != "win32":
+        return []
+    return [
+        "--disable-gpu",
+        "--disable-direct-composition",
+        "--disable-gpu-compositing",
+    ]
+
+
 def _launch_lightweight_browser(
     pw: Any,
     log: Callable[[str], None] = print,
@@ -1013,6 +1024,8 @@ def _launch_lightweight_browser(
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    if not headless:
+        launch_args.extend(_windows_anti_flicker_args())
     if sys.platform != "win32":
         launch_args.append("--disable-dev-shm-usage")
     common_kwargs: dict[str, Any] = {
@@ -1043,6 +1056,8 @@ def _launch_persistent_browser(
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    if not headless:
+        launch_args.extend(_windows_anti_flicker_args())
     if sys.platform != "win32":
         launch_args.append("--disable-dev-shm-usage")
     if vpn_extension_path and Path(vpn_extension_path).exists():
@@ -1123,13 +1138,19 @@ def open_saved_muse_session(
             context = browser.new_context(storage_state=str(session_file), no_viewport=True)
             page = context.new_page()
             page.goto(muse_url or "https://muse.ai", wait_until="domcontentloaded")
-            _inject_window_label(page, display_label)
             log(f"[{display_label}] Siap digunakan! Tutup jendela browser jika sudah selesai.")
 
             last_sync = time.time()
             while _is_context_alive(context):
-                time.sleep(0.5)
-                if time.time() - last_sync >= 45:
+                active_page = next((p for p in getattr(context, "pages", []) if not p.is_closed()), None)
+                if active_page is not None:
+                    try:
+                        active_page.wait_for_timeout(1000)
+                    except Exception:
+                        time.sleep(0.5)
+                else:
+                    time.sleep(0.5)
+                if time.time() - last_sync >= 60:
                     _sync_context_cookies_quietly(context, session_file, cookies_file)
                     last_sync = time.time()
             _export_cookies_safely(session_file, cookies_file, log=lambda _: None)

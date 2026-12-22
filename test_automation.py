@@ -1416,6 +1416,22 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertFalse(c4.exists())
             self.assertFalse(c10.exists())
 
+    def test_launch_lightweight_browser_includes_windows_anti_flicker_flags(self) -> None:
+        pw = MagicMock()
+        with patch.object(automation.sys, "platform", "win32"):
+            automation._launch_lightweight_browser(pw, log=lambda _m: None, headless=False)
+            headed_args = pw.chromium.launch.call_args.kwargs["args"]
+            self.assertIn("--disable-gpu", headed_args)
+            self.assertIn("--disable-direct-composition", headed_args)
+            self.assertIn("--disable-gpu-compositing", headed_args)
+
+            pw.chromium.launch.reset_mock()
+            automation._launch_lightweight_browser(pw, log=lambda _m: None, headless=True)
+            headless_args = pw.chromium.launch.call_args.kwargs["args"]
+            self.assertNotIn("--disable-gpu", headless_args)
+            self.assertNotIn("--disable-direct-composition", headless_args)
+            self.assertNotIn("--disable-gpu-compositing", headless_args)
+
 
 if __name__ == "__main__":
     unittest.main()
