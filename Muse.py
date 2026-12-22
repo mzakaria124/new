@@ -24,7 +24,7 @@ import tkinter as tk
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import pyotp
 
@@ -38,6 +38,7 @@ from automation import (
     FIRST_NAMES_ID,
     LAST_NAMES_ID,
     AutomationConfig,
+    bulk_import_cookies_folder,
     click_screen_point,
     delete_account_entry,
     delete_error_accounts,
@@ -984,7 +985,15 @@ class MuseAutoRegisterApp:
             style="Primary.TButton",
             command=self._on_import_cookies_dialog,
         )
-        self.btn_import_cookies.pack(side=tk.LEFT)
+        self.btn_import_cookies.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_bulk_import_folder = ttk.Button(
+            act_bar_1,
+            text="+ Bulk Import Folder",
+            style="Primary.TButton",
+            command=self._on_bulk_import_folder,
+        )
+        self.btn_bulk_import_folder.pack(side=tk.LEFT)
 
         # Treeview table (fills remaining middle space)
         table_frame = ttk.Frame(parent, style="Card.TFrame")
@@ -1514,6 +1523,32 @@ class MuseAutoRegisterApp:
         except Exception as exc:
             self.append_log(f"Gagal merapikan nomor akun: {exc}")
             messagebox.showerror("Gagal Merapikan Nomor", f"Terjadi kesalahan:\n{exc}")
+
+    def _on_bulk_import_folder(self) -> None:
+        folder = filedialog.askdirectory(title="Pilih Folder Berisi File Cookies JSON")
+        if not folder:
+            return
+        try:
+            res = bulk_import_cookies_folder(folder)
+            self._refresh_accounts_table()
+            n_imp = len(res["imported"])
+            n_dup = len(res["skipped_duplicates"])
+            n_exc = len(res["skipped_excluded"])
+            n_err = len(res["errors"])
+            summary = (
+                f"Berhasil diimpor: {n_imp}\n"
+                f"Duplikat dilewati: {n_dup}\n"
+                f"Dikecualikan (Aditya / AKUN MUSE 3): {n_exc}\n"
+                f"Error/Ditolak: {n_err}"
+            )
+            self.append_log(
+                f"Bulk Import Folder selesai ({folder}): impor={n_imp}, duplikat={n_dup}, "
+                f"dikecualikan={n_exc}, error={n_err}."
+            )
+            messagebox.showinfo("Bulk Import Selesai", summary)
+        except Exception as exc:
+            self.append_log(f"Gagal Bulk Import Folder: {exc}")
+            messagebox.showerror("Gagal Bulk Import", f"Terjadi kesalahan:\n{exc}")
 
     def _on_edit_selected_account(self) -> None:
         acc_id = self._get_selected_account_id()

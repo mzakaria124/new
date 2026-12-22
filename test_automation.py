@@ -1432,6 +1432,52 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertNotIn("--disable-direct-composition", headless_args)
             self.assertNotIn("--disable-gpu-compositing", headless_args)
 
+    def test_bulk_import_cookies_folder_dedupes_auto_tags_and_excludes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            reg_file = td_path / "accounts_registry.json"
+            sess_dir = td_path / "sessions"
+            cook_dir = td_path / "cookies"
+            import_dir = td_path / "import_dir"
+            import_dir.mkdir(parents=True, exist_ok=True)
+
+            # Pre-register 1 existing account with hatch_sess="sess_existing"
+            automation.import_cookies_json_account(
+                label="Existing Account",
+                raw_cookies_json=json.dumps(
+                    [{"name": "hatch_sess", "value": "sess_existing", "domain": ".muse.ai", "path": "/"}]
+                ),
+                registry_file=reg_file,
+                sessions_dir=sess_dir,
+                cookies_dir=cook_dir,
+            )
+
+            def _write_json(name: str, cookies: list[dict]) -> None:
+                (import_dir / name).write_text(json.dumps(cookies), encoding="utf-8")
+
+            _write_json("A1_MUSE.json", [{"name": "hatch_sess", "value": "sess_new_1", "domain": ".muse.ai", "path": "/"}])
+            _write_json("ABIS_AKUN_MUSE_4.json", [{"name": "hatch_sess", "value": "sess_new_2", "domain": ".muse.ai", "path": "/"}])
+            _write_json("Z_A1_DUPLICATE.json", [{"name": "hatch_sess", "value": "sess_new_1", "domain": ".muse.ai", "path": "/"}])
+            _write_json("EXISTING_DUP.json", [{"name": "hatch_sess", "value": "sess_existing", "domain": ".muse.ai", "path": "/"}])
+            _write_json("Aditya_AKUN_MUSE_3.json", [{"name": "hatch_sess", "value": "sess_seo", "domain": ".muse.ai", "path": "/"}])
+            _write_json("bad_domain.json", [{"name": "tok", "value": "x", "domain": ".evil.com", "path": "/"}])
+
+            res = automation.bulk_import_cookies_folder(
+                import_dir,
+                registry_file=reg_file,
+                sessions_dir=sess_dir,
+                cookies_dir=cook_dir,
+            )
+
+            self.assertEqual(len(res["imported"]), 2)
+            self.assertEqual(len(res["skipped_duplicates"]), 2)
+            self.assertEqual(len(res["skipped_excluded"]), 1)
+            self.assertEqual(len(res["errors"]), 1)
+
+            by_label = {r["label"]: r for r in automation.load_accounts_registry(reg_file)}
+            self.assertEqual(by_label["A1 MUSE"]["credit_status"], automation.CREDIT_STATUS_ACTIVE)
+            self.assertEqual(by_label["ABIS AKUN MUSE 4"]["credit_status"], automation.CREDIT_STATUS_EXHAUSTED)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ Flow:
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import random
@@ -709,6 +710,163 @@ def import_cookies_json_account(
         label=final_label,
         cookies_file=cookies_file,
     )
+
+
+DEFAULT_BULK_IMPORT_SKIP_KEYWORDS = ("akun muse 3", "aditya")
+
+
+def _extract_hatch_sess_hash(cookies_list: list[Any]) -> str:
+    """Return SHA-256 hex digest of the `hatch_sess` cookie value if present, else empty string."""
+    if not isinstance(cookies_list, list):
+        return ""
+    for c in cookies_list:
+        if not isinstance(c, dict):
+            continue
+        if str(c.get("name", "")).strip() == "hatch_sess":
+            val = str(c.get("value", "")).strip()
+            if val:
+                return hashlib.sha256(val.encode("utf-8")).hexdigest()
+    return ""
+
+
+def bulk_import_cookies_folder(
+    folder_path: Path | str,
+    registry_file: Optional[Path] = None,
+    sessions_dir: Optional[Path] = None,
+    cookies_dir: Optional[Path] = None,
+    skip_keywords: Optional[list[str] | tuple[str, ...]] = None,
+) -> dict[str, Any]:
+    """
+    Scan `folder_path` for `*.json` cookie files (both Cookie-Editor / Playwright single-account
+    files and multi-account bulk bundle JSONs), deduplicate by `hatch_sess` hash against existing
+    registry records and within the batch, skip excluded keywords, auto-tag exhausted accounts,
+    and import all valid new accounts cleanly.
+    """
+    folder = Path(folder_path)
+    if not folder.exists() or not folder.is_dir():
+        raise FileNotFoundError(f"Folder import tidak ditemukan: {folder}")
+
+    seen_hashes: set[str] = set()
+    for rec in load_accounts_registry(registry_file):
+        for key in ("session_file", "cookies_file"):
+            raw_rel = str(rec.get(key, "")).strip()
+            if not raw_rel or raw_rel == "-":
+                continue
+            p = Path(raw_rel)
+            if not p.is_absolute():
+                p = BASE_DIR / p
+            if not (p.exists() and p.is_file()):
+                continue
+            try:
+                existing_data = json.loads(p.read_text(encoding="utf-8"))
+                existing_cookies = (
+                    existing_data.get("cookies", [])
+                    if isinstance(existing_data, dict)
+                    else (existing_data if isinstance(existing_data, list) else [])
+                )
+                h = _extract_hatch_sess_hash(existing_cookies)
+                if h:
+                    seen_hashes.add(h)
+                    break
+            except Exception:
+                continue
+
+    keywords = [
+        str(k).strip().lower()
+        for k in (skip_keywords if skip_keywords is not None else DEFAULT_BULK_IMPORT_SKIP_KEYWORDS)
+        if str(k).strip()
+    ]
+
+    imported: list[dict[str, Any]] = []
+    skipped_duplicates: list[dict[str, Any]] = []
+    skipped_excluded: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    for json_file in sorted(p for p in folder.glob("*.json") if p.is_file()):
+        try:
+            parsed = json.loads(json_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            errors.append({"source": json_file.name, "error": str(exc)})
+            continue
+
+        candidates: list[tuple[str, Any, list[Any], str]] = []
+        if isinstance(parsed, dict) and isinstance(parsed.get("accounts"), list):
+            for idx, entry in enumerate(parsed["accounts"], start=1):
+                if not isinstance(entry, dict):
+                    continue
+                entry_label = str(entry.get("label") or "").strip() or f"{json_file.stem} #{idx}"
+                entry_cookies = entry.get("cookies", [])
+                if not isinstance(entry_cookies, list):
+                    entry_cookies = []
+                candidates.append((entry_label, entry_cookies, entry_cookies, json_file.name))
+        elif isinstance(parsed, dict):
+            single_label = json_file.stem.replace("_cookies", "").replace("_", " ").strip() or json_file.stem
+            single_cookies = parsed.get("cookies", []) if isinstance(parsed.get("cookies"), list) else []
+            candidates.append((single_label, parsed, single_cookies, json_file.name))
+        elif isinstance(parsed, list):
+            single_label = json_file.stem.replace("_cookies", "").replace("_", " ").strip() or json_file.stem
+            candidates.append((single_label, parsed, parsed, json_file.name))
+        else:
+            errors.append({"source": json_file.name, "error": "Format JSON tidak didukung."})
+            continue
+
+        for item_label, item_payload_obj, item_cookies_list, source_name in candidates:
+            label_lower = item_label.lower()
+            source_lower = source_name.lower()
+            if any(kw in label_lower or kw in source_lower for kw in keywords):
+                skipped_excluded.append(
+                    {"source": source_name, "label": item_label, "reason": "excluded"}
+                )
+                continue
+
+            h = _extract_hatch_sess_hash(item_cookies_list)
+            if h and h in seen_hashes:
+                skipped_duplicates.append(
+                    {"source": source_name, "label": item_label, "reason": "duplicate_hatch_sess"}
+                )
+                continue
+
+            lower_hint = f"{source_lower} {label_lower}"
+            if any(tok in lower_hint for tok in ("abis", "habis", "gak bisa generate")):
+                target_status = CREDIT_STATUS_EXHAUSTED
+            else:
+                target_status = CREDIT_STATUS_ACTIVE
+
+            try:
+                rec = import_cookies_json_account(
+                    label=item_label,
+                    raw_cookies_json=json.dumps(item_payload_obj),
+                    notes="Imported via Bulk Folder",
+                    registry_file=registry_file,
+                    sessions_dir=sessions_dir,
+                    cookies_dir=cookies_dir,
+                )
+                if target_status != CREDIT_STATUS_ACTIVE:
+                    update_account_entry(
+                        rec["id"],
+                        credit_status=target_status,
+                        registry_file=registry_file,
+                    )
+                    rec["credit_status"] = target_status
+                if h:
+                    seen_hashes.add(h)
+                imported.append(
+                    {
+                        "id": rec["id"],
+                        "label": rec["label"],
+                        "credit_status": rec["credit_status"],
+                        "source": source_name,
+                    }
+                )
+            except (ValueError, json.JSONDecodeError, OSError) as exc:
+                errors.append({"source": source_name, "error": str(exc)})
+
+    return {
+        "imported": imported,
+        "skipped_duplicates": skipped_duplicates,
+        "skipped_excluded": skipped_excluded,
+        "errors": errors,
+    }
 
 
 def _save_storage_state_safely(context: Any, session_file: Path, log: Callable[[str], None] = print) -> bool:
