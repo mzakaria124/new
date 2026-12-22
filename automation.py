@@ -398,6 +398,100 @@ def delete_error_accounts(
     return len(removed)
 
 
+def renumber_accounts_registry(
+    registry_file: Optional[Path] = None,
+    sessions_dir: Optional[Path] = None,
+    cookies_dir: Optional[Path] = None,
+) -> list[dict[str, Any]]:
+    """
+    Renumber all registry accounts sequentially to `muse-001`..`muse-NNN` (`Muse #001`..`Muse #NNN`)
+    using a collision-safe 2-phase rename for session and cookie JSON files, with automatic backup.
+    """
+    target = registry_file or REGISTRY_FILE
+    records = load_accounts_registry(target)
+    if not records:
+        return []
+
+    if target.exists():
+        backup_path = target.with_name(
+            f"{target.stem}.before_renumber.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
+        )
+        shutil.copy2(target, backup_path)
+
+    allowed_root = target.resolve().parent if registry_file else DATA_DIR.resolve()
+    target_sessions_dir = (
+        sessions_dir or (allowed_root / "sessions" if registry_file else SESSIONS_DIR)
+    ).resolve()
+    target_cookies_dir = (
+        cookies_dir or (allowed_root / "cookies" if registry_file else COOKIES_DIR)
+    ).resolve()
+
+    def _resolve_safe_existing(raw_rel: str) -> Optional[Path]:
+        if not raw_rel or raw_rel == "-":
+            return None
+        p = Path(raw_rel)
+        if not p.is_absolute():
+            p = (BASE_DIR / p).resolve()
+        else:
+            p = p.resolve()
+        try:
+            if not p.is_relative_to(allowed_root):
+                return None
+            if p.exists() and p.is_file():
+                return p
+        except Exception:
+            return None
+        return None
+
+    rename_plan: list[tuple[Path, Path, Path]] = []
+    seen_srcs: set[Path] = set()
+
+    for idx, rec in enumerate(records, start=1):
+        new_id = f"muse-{idx:03d}"
+        rec["id"] = new_id
+
+        old_label = str(rec.get("label", "")).strip()
+        if not old_label:
+            rec["label"] = f"Muse #{idx:03d}"
+        elif re.match(r"^Muse\s*#\d+", old_label, flags=re.IGNORECASE):
+            rec["label"] = re.sub(
+                r"^Muse\s*#\d+",
+                f"Muse #{idx:03d}",
+                old_label,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+
+        for key, dest_dir, suffix in (
+            ("session_file", target_sessions_dir, ".json"),
+            ("cookies_file", target_cookies_dir, "_cookies.json"),
+        ):
+            raw_rel = str(rec.get(key, "")).strip()
+            src = _resolve_safe_existing(raw_rel)
+            if src is None:
+                continue
+            dest = (dest_dir / f"{new_id}{suffix}").resolve()
+            if not dest.is_relative_to(allowed_root):
+                continue
+            if src != dest and src not in seen_srcs:
+                tmp = src.with_name(f"._renum_tmp_{idx}_{src.name}")
+                rename_plan.append((src, tmp, dest))
+                seen_srcs.add(src)
+            rec[key] = _format_rel_path(dest)
+
+    # Phase A: move all sources to collision-free temporary names
+    for src, tmp, _dest in rename_plan:
+        src.replace(tmp)
+
+    # Phase B: move all temporaries to their final sequential destinations
+    for _src, tmp, dest in rename_plan:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp.replace(dest)
+
+    save_accounts_registry(records, target)
+    return records
+
+
 def _resolve_session_path(
     account_id_or_path: str | Path,
     registry_file: Optional[Path] = None,

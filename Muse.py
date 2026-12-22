@@ -52,6 +52,7 @@ from automation import (
     open_saved_muse_session,
     parse_xy_coord,
     pick_referral_code,
+    renumber_accounts_registry,
     run_automation,
     update_account_entry,
 )
@@ -931,7 +932,15 @@ class MuseAutoRegisterApp:
             style="Danger.TButton",
             command=self._on_delete_all_error_accounts,
         )
-        self.btn_delete_errors.pack(side=tk.LEFT)
+        self.btn_delete_errors.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_renumber = ttk.Button(
+            act_bar_2,
+            text="Rapikan Nomor",
+            style="Secondary.TButton",
+            command=self._on_renumber_accounts,
+        )
+        self.btn_renumber.pack(side=tk.LEFT)
 
         # Action buttons Row 1 (Open & Status)
         act_bar_1 = ttk.Frame(parent)
@@ -1207,7 +1216,7 @@ class MuseAutoRegisterApp:
         flt = self.var_filter_status.get()
         query = self.var_search.get().strip().lower() if hasattr(self, "var_search") else ""
 
-        for rec in reversed(records):
+        for rec in records:
             st = str(rec.get("credit_status", CREDIT_STATUS_ACTIVE))
             rd = str(rec.get("reload_date", "")).strip()
             ready_reload = _is_ready_reload(rec)
@@ -1488,6 +1497,23 @@ class MuseAutoRegisterApp:
         deleted = delete_error_accounts(delete_session_files=True)
         self._refresh_accounts_table()
         self.append_log(f"Berhasil menghapus {deleted} akun berstatus Error.")
+
+    def _on_renumber_accounts(self) -> None:
+        if not messagebox.askyesno(
+            "Rapikan Nomor Akun",
+            "Rapikan semua ID, label 'Muse #NNN', dan nama file session/cookies menjadi urut #001 s.d. akhir?\n"
+            "(Backup registry otomatis dibuat sebelum proses.)",
+        ):
+            return
+        try:
+            updated = renumber_accounts_registry()
+            self._refresh_accounts_table()
+            msg = f"Berhasil merapikan nomor {len(updated)} akun menjadi urut #001 s.d. #{len(updated):03d}."
+            self.append_log(msg)
+            messagebox.showinfo("Rapikan Nomor Selesai", msg)
+        except Exception as exc:
+            self.append_log(f"Gagal merapikan nomor akun: {exc}")
+            messagebox.showerror("Gagal Merapikan Nomor", f"Terjadi kesalahan:\n{exc}")
 
     def _on_edit_selected_account(self) -> None:
         acc_id = self._get_selected_account_id()

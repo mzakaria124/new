@@ -1341,6 +1341,81 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertEqual(saved["cookies"][0]["name"], "sid")
             self.assertTrue(cookies_file.exists())
 
+    def test_renumber_accounts_registry_closes_gaps_and_renames_files_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            reg_file = td_path / "accounts_registry.json"
+            sess_dir = td_path / "sessions"
+            cook_dir = td_path / "cookies"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            cook_dir.mkdir(parents=True, exist_ok=True)
+
+            s1 = sess_dir / "muse-001.json"
+            s4 = sess_dir / "muse-004.json"
+            s10 = sess_dir / "muse-010.json"
+            c1 = cook_dir / "muse-001_cookies.json"
+            c4 = cook_dir / "muse-004_cookies.json"
+            c10 = cook_dir / "muse-010_cookies.json"
+
+            s1.write_text('{"tag": "acc-1"}', encoding="utf-8")
+            s4.write_text('{"tag": "acc-4"}', encoding="utf-8")
+            s10.write_text('{"tag": "acc-10"}', encoding="utf-8")
+            c1.write_text('[{"name": "c1"}]', encoding="utf-8")
+            c4.write_text('[{"name": "c4"}]', encoding="utf-8")
+            c10.write_text('[{"name": "c10"}]', encoding="utf-8")
+
+            seed = [
+                {
+                    "id": "muse-001",
+                    "label": "Muse #001 - A",
+                    "credit_status": automation.CREDIT_STATUS_ACTIVE,
+                    "session_file": str(s1),
+                    "cookies_file": str(c1),
+                    "notes": "",
+                },
+                {
+                    "id": "muse-004",
+                    "label": "Muse #003 - B",
+                    "credit_status": automation.CREDIT_STATUS_ACTIVE,
+                    "session_file": str(s4),
+                    "cookies_file": str(c4),
+                    "notes": "[Cookies Diserahkan 2026-12-22]",
+                },
+                {
+                    "id": "muse-010",
+                    "label": "Custom Worker",
+                    "credit_status": automation.CREDIT_STATUS_EXHAUSTED,
+                    "session_file": str(s10),
+                    "cookies_file": str(c10),
+                    "notes": "Keep note",
+                },
+            ]
+            automation.save_accounts_registry(seed, reg_file)
+
+            res = automation.renumber_accounts_registry(
+                registry_file=reg_file,
+                sessions_dir=sess_dir,
+                cookies_dir=cook_dir,
+            )
+
+            backups = list(td_path.glob("accounts_registry.before_renumber.*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual([r["id"] for r in res], ["muse-001", "muse-002", "muse-003"])
+            self.assertEqual([r["label"] for r in res], ["Muse #001 - A", "Muse #002 - B", "Custom Worker"])
+            self.assertEqual(res[1]["notes"], "[Cookies Diserahkan 2026-12-22]")
+
+            self.assertEqual((sess_dir / "muse-001.json").read_text(encoding="utf-8"), '{"tag": "acc-1"}')
+            self.assertEqual((sess_dir / "muse-002.json").read_text(encoding="utf-8"), '{"tag": "acc-4"}')
+            self.assertEqual((sess_dir / "muse-003.json").read_text(encoding="utf-8"), '{"tag": "acc-10"}')
+            self.assertEqual((cook_dir / "muse-001_cookies.json").read_text(encoding="utf-8"), '[{"name": "c1"}]')
+            self.assertEqual((cook_dir / "muse-002_cookies.json").read_text(encoding="utf-8"), '[{"name": "c4"}]')
+            self.assertEqual((cook_dir / "muse-003_cookies.json").read_text(encoding="utf-8"), '[{"name": "c10"}]')
+
+            self.assertFalse(s4.exists())
+            self.assertFalse(s10.exists())
+            self.assertFalse(c4.exists())
+            self.assertFalse(c10.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
