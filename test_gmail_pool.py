@@ -141,6 +141,21 @@ class TestGmailPoolManager(unittest.TestCase):
         self.assertEqual(cfg.domain_otp_profile_dir, DEFAULT_DOMAIN_OTP_PROFILE_DIR)
         self.assertNotEqual(cfg.gmail_profile_dir.resolve(), cfg.domain_otp_profile_dir.resolve())
 
+    def test_cli_register_pool_and_domain_otp_flags(self) -> None:
+        import cli_register
+
+        args = cli_register.parse_args(
+            [
+                "--use-gmail-pool",
+                "--setup-domain-otp",
+                "--domain-otp-url",
+                "https://mail.example.com",
+            ]
+        )
+        self.assertTrue(args.use_gmail_pool)
+        self.assertTrue(args.setup_domain_otp)
+        self.assertEqual(args.domain_otp_url, "https://mail.example.com")
+
 
 if __name__ == "__main__":
     unittest.main()
