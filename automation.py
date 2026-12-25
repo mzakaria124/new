@@ -915,6 +915,51 @@ def import_cookies_json_account(
 DEFAULT_BULK_IMPORT_SKIP_KEYWORDS = ("akun muse 3", "aditya")
 
 
+def create_manual_login_account(
+    label: str = "",
+    email: str = "",
+    notes: str = "",
+    sessions_dir: Optional[Path] = None,
+    cookies_dir: Optional[Path] = None,
+    registry_file: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Create a Muse account entry with an empty session file ready for manual re-login in Playwright."""
+    sess_dir = Path(sessions_dir) if sessions_dir is not None else SESSIONS_DIR
+    cook_dir = Path(cookies_dir) if cookies_dir is not None else COOKIES_DIR
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    cook_dir.mkdir(parents=True, exist_ok=True)
+
+    records = load_accounts_registry(registry_file=registry_file)
+    account_id, num = _next_account_id(records)
+    final_label = (label or "").strip() or f"Muse #{num:03d} - Import Chrome"
+    session_file = sess_dir / f"{account_id}.json"
+    cookies_file = cook_dir / f"{account_id}_cookies.json"
+
+    empty_state = {"cookies": [], "origins": []}
+    session_file.write_text(json.dumps(empty_state, indent=2), encoding="utf-8")
+    cookies_file.write_text("[]", encoding="utf-8")
+
+    cfg = AutomationConfig(
+        gmail_email=(email or "").strip(),
+        gmail_password="",
+        totp_secret="",
+        muse_name=final_label,
+        muse_dob="",
+        muse_password="",
+        contact_email=(email or "").strip(),
+    )
+    return register_muse_account(
+        cfg,
+        session_file=session_file,
+        credit_status=CREDIT_STATUS_ACTIVE,
+        notes=(notes or "Login manual dari Chrome").strip(),
+        account_id=account_id,
+        label=final_label,
+        cookies_file=cookies_file,
+        registry_file=registry_file,
+    )
+
+
 def _extract_hatch_sess_hash(cookies_list: list[Any]) -> str:
     """Return SHA-256 hex digest of the `hatch_sess` cookie value if present, else empty string."""
     if not isinstance(cookies_list, list):

@@ -156,6 +156,26 @@ class TestGmailPoolManager(unittest.TestCase):
         self.assertTrue(args.setup_domain_otp)
         self.assertEqual(args.domain_otp_url, "https://mail.example.com")
 
+    def test_create_manual_login_account(self) -> None:
+        from automation import create_manual_login_account, load_accounts_registry
+
+        sess_dir = self.tmp_dir / "sessions"
+        cook_dir = self.tmp_dir / "cookies"
+        reg_file = self.tmp_dir / "accounts_registry.json"
+        rec = create_manual_login_account(
+            label="Akun Chrome 1",
+            email="chrome1@example.com",
+            notes="Pindahan Chrome",
+            sessions_dir=sess_dir,
+            cookies_dir=cook_dir,
+            registry_file=reg_file,
+        )
+        self.assertEqual(rec["id"], "muse-001")
+        self.assertEqual(rec["label"], "Akun Chrome 1")
+        self.assertTrue((sess_dir / "muse-001.json").exists())
+        self.assertTrue((cook_dir / "muse-001_cookies.json").exists())
+        self.assertEqual(len(load_accounts_registry(registry_file=reg_file)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

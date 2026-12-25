@@ -43,6 +43,7 @@ from automation import (
     AutomationConfig,
     bulk_import_cookies_folder,
     click_screen_point,
+    create_manual_login_account,
     delete_account_entry,
     delete_error_accounts,
     delete_gmail_pool_entry,
@@ -1796,6 +1797,34 @@ class MuseAutoRegisterApp:
         frm.columnconfigure(1, weight=1)
         frm.rowconfigure(4, weight=1)
 
+        var_open_after = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            frm,
+            text="Langsung buka Muse & login ulang (verifikasi & simpan sesi/cookies terbaru)",
+            style="Card.TCheckbutton",
+            variable=var_open_after,
+        ).grid(row=5, column=0, columnspan=2, sticky=tk.W, pady=(0, 8))
+
+        def _launch_relogin(rec: dict) -> None:
+            muse_url = self.var_muse_url.get().strip() or "https://muse.ai"
+            acc_id = str(rec["id"])
+            acc_label = str(rec["label"])
+
+            def _worker() -> None:
+                try:
+                    open_saved_muse_session(
+                        acc_id,
+                        muse_url=muse_url,
+                        label=acc_label,
+                        log=self.append_log,
+                    )
+                except Exception as exc:
+                    self.append_log(f"ERROR saat membuka sesi login ulang '{acc_label}': {exc}")
+                finally:
+                    self.root.after(0, self._refresh_accounts_table)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
         def _do_import() -> None:
             raw_json = txt_cookies.get("1.0", tk.END).strip()
             try:
@@ -1816,10 +1845,43 @@ class MuseAutoRegisterApp:
             self.append_log(
                 f"Berhasil import akun '{rec['label']}' ({rec['id']}) dari Cookies JSON!"
             )
+            should_open = bool(var_open_after.get())
             dlg.destroy()
+            if should_open:
+                self.append_log(
+                    f"Membuka '{rec['label']}' untuk verifikasi / login ulang & simpan sesi terbaru..."
+                )
+                _launch_relogin(rec)
+
+        def _do_manual_login() -> None:
+            try:
+                rec = create_manual_login_account(
+                    label=var_lbl.get(),
+                    email=var_email.get(),
+                    notes=var_notes.get() or "Pindahan Chrome (login ulang manual)",
+                )
+            except Exception as exc:
+                messagebox.showwarning("Gagal Buat Akun", str(exc), parent=dlg)
+                return
+
+            self._refresh_accounts_table()
+            if self.tree_accounts.exists(rec["id"]):
+                self.tree_accounts.selection_set(rec["id"])
+                self.tree_accounts.see(rec["id"])
+            self.append_log(
+                f"Slot akun '{rec['label']}' ({rec['id']}) dibuat — membuka browser untuk login ulang manual..."
+            )
+            dlg.destroy()
+            _launch_relogin(rec)
 
         btns = ttk.Frame(frm, style="Card.TFrame")
-        btns.grid(row=5, column=0, columnspan=2, sticky=tk.E)
+        btns.grid(row=6, column=0, columnspan=2, sticky=tk.EW)
+        ttk.Button(
+            btns,
+            text="Login Manual (Tanpa Cookies)",
+            style="Success.TButton",
+            command=_do_manual_login,
+        ).pack(side=tk.LEFT)
         ttk.Button(btns, text="Batal", style="Secondary.TButton", command=dlg.destroy).pack(
             side=tk.RIGHT, padx=(8, 0)
         )
