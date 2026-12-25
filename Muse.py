@@ -34,28 +34,38 @@ from automation import (
     CREDIT_STATUS_ACTIVE,
     CREDIT_STATUS_EXHAUSTED,
     CREDIT_STATUS_OPTIONS,
+    DEFAULT_DOMAIN_OTP_PROFILE_DIR,
     DEFAULT_PROFILE_DIR,
     FIRST_NAMES_ID,
+    GMAIL_POOL_STATUS_ACTIVE,
+    GMAIL_POOL_STATUS_BLOCKED,
     LAST_NAMES_ID,
     AutomationConfig,
     bulk_import_cookies_folder,
     click_screen_point,
     delete_account_entry,
     delete_error_accounts,
+    delete_gmail_pool_entry,
     export_cookies_json,
     generate_random_account_profile,
     generate_strong_password,
     get_cursor_pos,
     import_cookies_json_account,
     load_accounts_registry,
+    load_gmail_pool,
     load_local_env,
+    mark_gmail_pool_status,
+    open_domain_otp_profile_for_setup,
     open_profile_for_setup,
     open_saved_muse_session,
     parse_xy_coord,
+    pick_random_active_gmail,
     pick_referral_code,
     renumber_accounts_registry,
+    resolve_gmail_pool_profile_path,
     run_automation,
     update_account_entry,
+    upsert_gmail_pool_entry,
 )
 
 
@@ -542,12 +552,15 @@ class MuseAutoRegisterApp:
 
         self.tab_register = ttk.Frame(self.notebook, padding=(0, 0))
         self.tab_accounts = ttk.Frame(self.notebook, padding=(10, 8))
+        self.tab_gmail_pool = ttk.Frame(self.notebook, padding=(10, 8))
 
         self.notebook.add(self.tab_register, text="  1. Auto Register  ")
         self.notebook.add(self.tab_accounts, text="  2. Daftar Akun Muse (100+)  ")
+        self.notebook.add(self.tab_gmail_pool, text="  3. Pool Gmail & OTP Domain  ")
 
         self._build_register_tab(self.tab_register)
         self._build_accounts_tab(self.tab_accounts)
+        self._build_gmail_pool_tab(self.tab_gmail_pool)
 
     def _set_status_badge(self, mode: str, text: str | None = None) -> None:
         presets = {
@@ -663,6 +676,22 @@ class MuseAutoRegisterApp:
             text="Simpan Gmail & Referral (.env)",
             style="Secondary.TButton",
             command=self._on_save_env_defaults,
+        ).pack(side=tk.RIGHT)
+
+        self.var_use_gmail_pool = tk.BooleanVar(value=False)
+        pool_toggle_row = ttk.Frame(gmail_frame, style="Card.TFrame")
+        pool_toggle_row.grid(row=5, column=0, columnspan=2, sticky=tk.EW, pady=(6, 0))
+        ttk.Checkbutton(
+            pool_toggle_row,
+            text="Gunakan Pool Gmail (Rotasi Random, 1 Gmail = 1 Chromium)",
+            style="Card.TCheckbutton",
+            variable=self.var_use_gmail_pool,
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            pool_toggle_row,
+            text="Kelola Pool",
+            style="Secondary.TButton",
+            command=lambda: self.notebook.select(self.tab_gmail_pool),
         ).pack(side=tk.RIGHT)
 
         # --- Section 2: Data Muse AI ---
@@ -1033,6 +1062,299 @@ class MuseAutoRegisterApp:
 
         self.tree_accounts.bind("<Double-1>", lambda _e: self._on_open_selected_account())
 
+    def _build_gmail_pool_tab(self, parent: ttk.Frame) -> None:
+        # Card 1: Form Tambah Akun Gmail ke Pool
+        add_card = ttk.LabelFrame(
+            parent,
+            text="1. Tambah Akun Gmail ke Pool (Setiap 1 Gmail = 1 Profil Chromium Terpisah)",
+            style="Card.TLabelframe",
+            padding=10,
+        )
+        add_card.pack(fill=tk.X, pady=(0, 8))
+
+        self.var_pool_email = tk.StringVar()
+        self.var_pool_pass = tk.StringVar()
+        self.var_pool_totp = tk.StringVar()
+
+        row1 = ttk.Frame(add_card, style="Card.TFrame")
+        row1.pack(fill=tk.X)
+        ttk.Label(row1, text="Email Gmail:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(row1, textvariable=self.var_pool_email, width=28).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text="Password (Opsional):", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(row1, textvariable=self.var_pool_pass, width=18, show="*").pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text="Secret A2F (Opsional):", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(row1, textvariable=self.var_pool_totp, width=16).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Button(
+            row1,
+            text="+ Tambah ke Pool",
+            style="Primary.TButton",
+            command=self._on_pool_add_gmail,
+        ).pack(side=tk.LEFT)
+
+        # Card 2: Profil Chromium Terpisah untuk OTP Email Domain
+        domain_card = ttk.LabelFrame(
+            parent,
+            text="2. Chromium Khusus OTP Email Domain (Terpisah dari OTP Gmail)",
+            style="Card.TLabelframe",
+            padding=10,
+        )
+        domain_card.pack(fill=tk.X, pady=(0, 8))
+
+        self.var_domain_otp_url = tk.StringVar()
+        drow = ttk.Frame(domain_card, style="Card.TFrame")
+        drow.pack(fill=tk.X)
+        ttk.Label(drow, text="URL Webmail OTP Domain:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(drow, textvariable=self.var_domain_otp_url, width=42).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        ttk.Button(
+            drow,
+            text="Simpan URL (.env)",
+            style="Secondary.TButton",
+            command=self._on_save_env_defaults,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            drow,
+            text="Buka Profil OTP Domain (Setup 1x)",
+            style="Success.TButton",
+            command=self._on_setup_domain_otp_profile,
+        ).pack(side=tk.LEFT)
+
+        # Summary Bar
+        self.lbl_pool_summary = tk.Label(
+            parent,
+            text="Pool Gmail — Total: 0  |  Aktif: 0  |  Gagal/Diblokir: 0",
+            font=("Segoe UI", 9, "bold"),
+            fg=THEME["cyan"],
+            bg=THEME["bg_card"],
+            padx=12,
+            pady=6,
+            anchor=tk.W,
+            highlightthickness=1,
+            highlightbackground=THEME["border"],
+        )
+        self.lbl_pool_summary.pack(fill=tk.X, pady=(0, 8))
+
+        # Action bar packed bottom first so buttons never clip
+        pool_actions = ttk.Frame(parent)
+        pool_actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
+        ttk.Button(
+            pool_actions,
+            text="Buka Chromium Login (1x)",
+            style="Success.TButton",
+            command=self._on_pool_open_selected_chrome,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            pool_actions,
+            text="Tandai Aktif (Reset)",
+            style="Secondary.TButton",
+            command=lambda: self._on_pool_set_selected_status(GMAIL_POOL_STATUS_ACTIVE),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            pool_actions,
+            text="Tandai Gagal / Blokir",
+            style="Warning.TButton",
+            command=lambda: self._on_pool_set_selected_status(GMAIL_POOL_STATUS_BLOCKED),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            pool_actions,
+            text="Hapus dari Pool",
+            style="Danger.TButton",
+            command=self._on_pool_delete_selected,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            pool_actions,
+            text="↻ Refresh Pool",
+            style="Secondary.TButton",
+            command=self._refresh_gmail_pool_table,
+        ).pack(side=tk.RIGHT)
+
+        # Pool Treeview
+        table_frame = ttk.Frame(parent, style="Card.TFrame")
+        table_frame.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("email", "status", "success", "fail", "profile", "reason", "last_used")
+        self.tree_gmail_pool = ttk.Treeview(
+            table_frame,
+            columns=cols,
+            show="headings",
+            selectmode="browse",
+        )
+        self.tree_gmail_pool.heading("email", text="Email Gmail")
+        self.tree_gmail_pool.heading("status", text="Status")
+        self.tree_gmail_pool.heading("success", text="Sukses")
+        self.tree_gmail_pool.heading("fail", text="Gagal")
+        self.tree_gmail_pool.heading("profile", text="Profil Chromium")
+        self.tree_gmail_pool.heading("reason", text="Alasan Gagal / Catatan")
+        self.tree_gmail_pool.heading("last_used", text="Terakhir Dipakai")
+
+        self.tree_gmail_pool.column("email", width=210, anchor=tk.W)
+        self.tree_gmail_pool.column("status", width=110, anchor=tk.CENTER)
+        self.tree_gmail_pool.column("success", width=65, anchor=tk.CENTER)
+        self.tree_gmail_pool.column("fail", width=65, anchor=tk.CENTER)
+        self.tree_gmail_pool.column("profile", width=210, anchor=tk.W)
+        self.tree_gmail_pool.column("reason", width=220, anchor=tk.W)
+        self.tree_gmail_pool.column("last_used", width=130, anchor=tk.CENTER)
+
+        self.tree_gmail_pool.tag_configure("active", foreground=THEME["tag_aktif"])
+        self.tree_gmail_pool.tag_configure("blocked", foreground=THEME["tag_error"])
+
+        y_scroll = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree_gmail_pool.yview)
+        self.tree_gmail_pool.configure(yscrollcommand=y_scroll.set)
+        self.tree_gmail_pool.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        y_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.tree_gmail_pool.bind("<Double-1>", lambda _e: self._on_pool_open_selected_chrome())
+        self._refresh_gmail_pool_table()
+
+    def _refresh_gmail_pool_table(self) -> None:
+        if not hasattr(self, "tree_gmail_pool"):
+            return
+        for item in self.tree_gmail_pool.get_children():
+            self.tree_gmail_pool.delete(item)
+        entries = load_gmail_pool()
+        active_cnt = 0
+        blocked_cnt = 0
+        for rec in entries:
+            st = str(rec.get("status", GMAIL_POOL_STATUS_ACTIVE)).lower()
+            if st == GMAIL_POOL_STATUS_BLOCKED:
+                blocked_cnt += 1
+                st_label = "Diblokir / Gagal"
+                tag = "blocked"
+            else:
+                active_cnt += 1
+                st_label = "Aktif"
+                tag = "active"
+            self.tree_gmail_pool.insert(
+                "",
+                tk.END,
+                iid=rec.get("id") or rec.get("email"),
+                values=(
+                    rec.get("email", ""),
+                    st_label,
+                    rec.get("success_count", 0),
+                    rec.get("fail_count", 0),
+                    rec.get("profile_dir", ""),
+                    rec.get("fail_reason", ""),
+                    rec.get("last_used_at", ""),
+                ),
+                tags=(tag,),
+            )
+        if hasattr(self, "lbl_pool_summary"):
+            self.lbl_pool_summary.config(
+                text=f"Pool Gmail — Total: {len(entries)}  |  Aktif: {active_cnt}  |  Gagal/Diblokir: {blocked_cnt}"
+            )
+
+    def _get_selected_pool_entry(self) -> dict | None:
+        sel = self.tree_gmail_pool.selection()
+        if not sel:
+            return None
+        key = sel[0]
+        for rec in load_gmail_pool():
+            if rec.get("id") == key or rec.get("email") == key:
+                return rec
+        return None
+
+    def _on_pool_add_gmail(self) -> None:
+        email = self.var_pool_email.get().strip()
+        if not email or "@" not in email:
+            messagebox.showwarning("Email Tidak Valid", "Masukkan alamat Gmail yang valid.")
+            return
+        try:
+            entry = upsert_gmail_pool_entry(
+                email=email,
+                password=self.var_pool_pass.get(),
+                totp_secret=self.var_pool_totp.get().strip(),
+            )
+        except Exception as exc:
+            messagebox.showwarning("Gagal Tambah Gmail", str(exc))
+            return
+        self.var_pool_email.set("")
+        self.var_pool_pass.set("")
+        self.var_pool_totp.set("")
+        self._refresh_gmail_pool_table()
+        self.append_log(f"[Pool Gmail] Ditambahkan/diperbarui: {entry['email']} (profil: {entry['profile_dir']})")
+
+    def _on_pool_open_selected_chrome(self) -> None:
+        entry = self._get_selected_pool_entry()
+        if not entry:
+            messagebox.showinfo("Pilih Gmail", "Pilih salah satu Gmail di tabel Pool terlebih dahulu.")
+            return
+        if self._is_running:
+            messagebox.showwarning("Sedang Berjalan", "Tunggu proses otomatisasi selesai sebelum membuka profil login.")
+            return
+        prof_path = resolve_gmail_pool_profile_path(entry)
+        self._set_busy(True)
+        self.root.after(0, lambda: self._set_status_badge("running", f"● SETUP {entry['email'][:18]}"))
+
+        def worker() -> None:
+            try:
+                open_profile_for_setup(
+                    profile_dir=prof_path,
+                    vpn_extension_path=self.var_vpn_path.get().strip(),
+                    log=self.append_log,
+                    start_url="https://accounts.google.com",
+                    label=f"Gmail Pool ({entry['email']})",
+                )
+            except Exception as exc:
+                self.append_log(f"ERROR saat membuka profil Gmail Pool: {exc}\n{traceback.format_exc()}")
+            finally:
+                self.root.after(0, lambda: self._set_status_badge("ready"))
+                self._set_busy(False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pool_set_selected_status(self, new_status: str) -> None:
+        entry = self._get_selected_pool_entry()
+        if not entry:
+            messagebox.showinfo("Pilih Gmail", "Pilih salah satu Gmail di tabel Pool terlebih dahulu.")
+            return
+        reason = "Ditandai manual oleh user" if new_status == GMAIL_POOL_STATUS_BLOCKED else ""
+        mark_gmail_pool_status(entry["email"], new_status, reason=reason)
+        self._refresh_gmail_pool_table()
+        label = "Diblokir / Gagal" if new_status == GMAIL_POOL_STATUS_BLOCKED else "Aktif"
+        self.append_log(f"[Pool Gmail] Status {entry['email']} diubah menjadi: {label}")
+
+    def _on_pool_delete_selected(self) -> None:
+        entry = self._get_selected_pool_entry()
+        if not entry:
+            messagebox.showinfo("Pilih Gmail", "Pilih salah satu Gmail di tabel Pool terlebih dahulu.")
+            return
+        if not messagebox.askyesno(
+            "Hapus dari Pool",
+            f"Hapus {entry['email']} dari daftar Pool Gmail?\n(Folder profil Chromium tidak dihapus otomatis.)",
+        ):
+            return
+        delete_gmail_pool_entry(entry["email"])
+        self._refresh_gmail_pool_table()
+        self.append_log(f"[Pool Gmail] Dihapus dari daftar pool: {entry['email']}")
+
+    def _on_setup_domain_otp_profile(self) -> None:
+        if self._is_running:
+            messagebox.showwarning("Sedang Berjalan", "Tunggu proses otomatisasi selesai sebelum membuka profil OTP Domain.")
+            return
+        url = self.var_domain_otp_url.get().strip()
+        self._set_busy(True)
+        self.root.after(0, lambda: self._set_status_badge("running", "● SETUP OTP DOMAIN"))
+
+        def worker() -> None:
+            try:
+                open_domain_otp_profile_for_setup(
+                    profile_dir=DEFAULT_DOMAIN_OTP_PROFILE_DIR,
+                    url=url,
+                    log=self.append_log,
+                )
+            except Exception as exc:
+                self.append_log(f"ERROR saat membuka profil OTP Domain: {exc}\n{traceback.format_exc()}")
+            finally:
+                self.root.after(0, lambda: self._set_status_badge("ready"))
+                self._set_busy(False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     @staticmethod
     def _add_row(
         parent: ttk.Frame,
@@ -1062,9 +1384,10 @@ class MuseAutoRegisterApp:
                 "GMAIL_TOTP_SECRET": self.var_totp_secret.get().strip(),
                 "MUSE_REFERRAL_CODE": self.var_referral.get().strip(),
                 "HMA_REFRESH_XY": self.var_hma_xy.get().strip(),
+                "DOMAIN_OTP_URL": self.var_domain_otp_url.get().strip() if hasattr(self, "var_domain_otp_url") else "",
             }
         )
-        self.append_log("Konfigurasi Gmail & Referral disimpan ke .env")
+        self.append_log("Konfigurasi Gmail, Referral & OTP Domain disimpan ke .env")
 
     def _on_record_hma_xy(self) -> None:
         self.btn_record_hma.config(state=tk.DISABLED)
@@ -1132,6 +1455,8 @@ class MuseAutoRegisterApp:
             self.var_referral.set(env["MUSE_REFERRAL_CODE"])
         if env.get("HMA_REFRESH_XY"):
             self.var_hma_xy.set(env["HMA_REFRESH_XY"])
+        if env.get("DOMAIN_OTP_URL") and hasattr(self, "var_domain_otp_url"):
+            self.var_domain_otp_url.set(env["DOMAIN_OTP_URL"])
 
     def _apply_random_profile(self, prof: dict[str, str]) -> None:
         self.var_name.set(prof["name"])
@@ -1416,11 +1741,38 @@ class MuseAutoRegisterApp:
         ttk.Label(frm, text="Catatan (Opsional):", style="Card.TLabel").grid(row=2, column=0, sticky=tk.W, pady=4, padx=(0, 8))
         ttk.Entry(frm, textvariable=var_notes, width=42).grid(row=2, column=1, sticky=tk.EW, pady=4)
 
+        lbl_row = ttk.Frame(frm, style="Card.TFrame")
+        lbl_row.grid(row=3, column=0, columnspan=2, sticky=tk.EW, pady=(8, 4))
         ttk.Label(
-            frm,
+            lbl_row,
             text="Paste Cookies JSON (Cookie-Editor array [...] atau Playwright storage_state):",
             style="Cyan.TLabel",
-        ).grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(8, 4))
+        ).pack(side=tk.LEFT)
+
+        def _pick_json_file() -> None:
+            fpath = filedialog.askopenfilename(
+                parent=dlg,
+                title="Pilih File Cookies JSON dari Chrome",
+                filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
+            )
+            if not fpath:
+                return
+            try:
+                content = Path(fpath).read_text(encoding="utf-8")
+            except Exception as exc:
+                messagebox.showwarning("Gagal Baca File", str(exc), parent=dlg)
+                return
+            txt_cookies.delete("1.0", tk.END)
+            txt_cookies.insert("1.0", content)
+            if not var_lbl.get().strip():
+                var_lbl.set(Path(fpath).stem)
+
+        ttk.Button(
+            lbl_row,
+            text="Pilih File JSON...",
+            style="Secondary.TButton",
+            command=_pick_json_file,
+        ).pack(side=tk.RIGHT)
 
         txt_cookies = scrolledtext.ScrolledText(
             frm,
@@ -1690,6 +2042,8 @@ class MuseAutoRegisterApp:
         gmail_email = self.var_gmail.get().strip()
         gmail_password = self.var_gmail_pass.get()
         totp_secret = self.var_totp_secret.get().strip()
+        use_gmail_pool = bool(self.var_use_gmail_pool.get()) if hasattr(self, "var_use_gmail_pool") else False
+        domain_otp_url = self.var_domain_otp_url.get().strip() if hasattr(self, "var_domain_otp_url") else ""
         raw_ref = self.var_referral.get().strip()
         vpn_id = self.var_vpn_id.get().strip()
         vpn_path = self.var_vpn_path.get().strip()
@@ -1704,6 +2058,14 @@ class MuseAutoRegisterApp:
         except Exception:
             loop_target = 0
 
+        if use_gmail_pool and not pick_random_active_gmail():
+            messagebox.showwarning(
+                "Pool Gmail Kosong / Habis",
+                "Tidak ada akun Gmail berstatus Aktif di Pool Gmail.\n"
+                "Tambahkan Gmail di tab '3. Pool Gmail & OTP Domain' atau reset status akun yang diblokir.",
+            )
+            return
+
         initial_profile = {
             "name": self.var_name.get().strip(),
             "dob": self.var_dob.get().strip(),
@@ -1717,12 +2079,39 @@ class MuseAutoRegisterApp:
             run_idx = 0
             success_count = 0
             last_status = "FAILED"
+            last_pool_email = ""
             ref_candidates = [c for c in re.split(r"[,;\s]+", raw_ref) if c.strip()]
 
             try:
                 while True:
                     run_idx += 1
                     self._close_browser_event.clear()
+
+                    active_gmail_email = gmail_email
+                    active_gmail_password = gmail_password
+                    active_totp_secret = totp_secret
+                    active_gmail_profile_dir = DEFAULT_PROFILE_DIR
+                    selected_pool_entry = None
+
+                    if use_gmail_pool:
+                        exclude_set = {last_pool_email} if last_pool_email else None
+                        selected_pool_entry = pick_random_active_gmail(exclude_emails=exclude_set)
+                        if selected_pool_entry is None:
+                            selected_pool_entry = pick_random_active_gmail()
+                        if selected_pool_entry is None:
+                            msg = "Semua akun di Pool Gmail sudah habis / ditandai gagal. Proses dihentikan."
+                            self.append_log(f"PERINGATAN: {msg}")
+                            self.root.after(0, lambda m=msg: messagebox.showwarning("Pool Gmail Habis", m))
+                            break
+                        active_gmail_email = str(selected_pool_entry["email"])
+                        active_gmail_password = str(selected_pool_entry.get("password") or gmail_password)
+                        active_totp_secret = str(selected_pool_entry.get("totp_secret") or totp_secret)
+                        active_gmail_profile_dir = resolve_gmail_pool_profile_path(selected_pool_entry)
+                        last_pool_email = active_gmail_email
+                        self.append_log(
+                            f"[Pool Gmail] Terpilih secara acak: {active_gmail_email} "
+                            f"(profil: {selected_pool_entry.get('profile_dir', active_gmail_profile_dir)})"
+                        )
 
                     if run_idx == 1:
                         prof = initial_profile
@@ -1741,9 +2130,9 @@ class MuseAutoRegisterApp:
                         )
 
                     cfg = AutomationConfig(
-                        gmail_email=gmail_email,
-                        gmail_password=gmail_password,
-                        totp_secret=totp_secret,
+                        gmail_email=active_gmail_email,
+                        gmail_password=active_gmail_password,
+                        totp_secret=active_totp_secret,
                         muse_name=prof["name"],
                         muse_dob=prof["dob"],
                         muse_password=prof["password"],
@@ -1753,6 +2142,9 @@ class MuseAutoRegisterApp:
                         vpn_extension_id=vpn_id,
                         vpn_extension_path=vpn_path,
                         muse_url=muse_url,
+                        gmail_profile_dir=active_gmail_profile_dir,
+                        domain_otp_profile_dir=DEFAULT_DOMAIN_OTP_PROFILE_DIR,
+                        domain_otp_url=domain_otp_url,
                         keep_browser_open=keep_open,
                         auto_close_on_success=auto_loop_enabled,
                     )
@@ -1775,21 +2167,50 @@ class MuseAutoRegisterApp:
                     self.append_log(
                         f"Total waktu proses akun #{run_idx}: {elapsed_str} ({'Sukses' if is_success else 'Error'})"
                     )
+
+                    if selected_pool_entry is not None:
+                        if is_success:
+                            mark_gmail_pool_status(
+                                active_gmail_email,
+                                GMAIL_POOL_STATUS_ACTIVE,
+                                increment_success=True,
+                            )
+                        else:
+                            mark_gmail_pool_status(
+                                active_gmail_email,
+                                GMAIL_POOL_STATUS_BLOCKED,
+                                reason=last_status,
+                                increment_fail=True,
+                            )
+                            self.append_log(
+                                f"[Pool Gmail] {active_gmail_email} DITANDAI GAGAL/DIBLOKIR ({last_status})."
+                            )
+                        self.root.after(0, self._refresh_gmail_pool_table)
+
                     self.root.after(0, self._refresh_accounts_table)
 
                     if is_success:
                         success_count += 1
+                    else:
+                        notif_msg = (
+                            f"Pembuatan akun Muse AI gagal pada akun #{run_idx}.\n"
+                            f"Gmail: {active_gmail_email}\n"
+                            f"Status: {last_status}\n\n"
+                            "Proses dihentikan otomatis."
+                        )
+                        if selected_pool_entry is not None:
+                            notif_msg += f"\nGmail '{active_gmail_email}' sudah ditandai Diblokir / Gagal di Pool."
+                        self.root.after(
+                            0,
+                            lambda m=notif_msg: messagebox.showwarning("Gagal Buat Akun Muse — Dihentikan", m),
+                        )
+                        break
 
                     # Cek apakah lanjut Auto-Loop
                     if not auto_loop_enabled:
                         break
                     if self._stop_loop_event.is_set():
                         self.append_log(f"Auto-Loop dihentikan oleh user (total sukses: {success_count}).")
-                        break
-                    if not is_success:
-                        self.append_log(
-                            f"Auto-Loop dihentikan karena status bukan SUCCESS ({last_status}) agar aman."
-                        )
                         break
                     if loop_target > 0 and success_count >= loop_target:
                         self.append_log(f"Target Auto-Loop tercapai ({success_count}/{loop_target} akun sukses)!")
