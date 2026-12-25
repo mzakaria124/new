@@ -51,14 +51,20 @@ def get_app_base_dir() -> Path:
 BASE_DIR = get_app_base_dir()
 PROFILES_DIR = BASE_DIR / "profiles"
 DEFAULT_GMAIL_PROFILE_DIR = PROFILES_DIR / "gmail-main"
+GMAIL_POOL_DIR = PROFILES_DIR / "gmail-pool"
+DEFAULT_DOMAIN_OTP_PROFILE_DIR = PROFILES_DIR / "domain-otp"
 DEFAULT_PROFILE_DIR = DEFAULT_GMAIL_PROFILE_DIR  # backward-compatible alias
 DATA_DIR = BASE_DIR / "data"
 SESSIONS_DIR = DATA_DIR / "sessions"
 COOKIES_DIR = DATA_DIR / "cookies"
 REGISTRY_FILE = DATA_DIR / "accounts_registry.json"
+GMAIL_POOL_FILE = DATA_DIR / "gmail_pool.json"
 ACCOUNTS_FILE = DATA_DIR / "muse_accounts.md"
 DEFAULT_VPN_EXT_ID = "pphgdbgldlmicfdkhondlafkiomnelnk"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+GMAIL_POOL_STATUS_ACTIVE = "active"
+GMAIL_POOL_STATUS_BLOCKED = "blocked"
 
 CREDIT_STATUS_ACTIVE = "Aktif (Bisa Generate)"
 CREDIT_STATUS_EXHAUSTED = "Kredit Habis"
@@ -190,6 +196,8 @@ class AutomationConfig:
     vpn_extension_path: str = ""
     muse_url: str = "https://muse.ai"
     gmail_profile_dir: Path = DEFAULT_GMAIL_PROFILE_DIR
+    domain_otp_profile_dir: Path = DEFAULT_DOMAIN_OTP_PROFILE_DIR
+    domain_otp_url: str = ""
     profile_dir: Optional[Path] = None  # backward-compatible alias for gmail_profile_dir
     keep_browser_open: bool = True
     auto_close_on_success: bool = False
@@ -201,6 +209,198 @@ class AutomationConfig:
         else:
             self.gmail_profile_dir = Path(self.gmail_profile_dir)
             self.profile_dir = self.gmail_profile_dir
+        self.domain_otp_profile_dir = Path(self.domain_otp_profile_dir)
+
+
+# ---------------------------------------------------------------------------
+# Gmail Pool Manager (Separate Chromium Profile per Gmail + Random Rotation)
+# ---------------------------------------------------------------------------
+
+
+def gmail_email_to_slug(email: str) -> str:
+    """Convert a Gmail address into a safe, deterministic folder name."""
+    cleaned = (email or "").strip().lower()
+    if not cleaned:
+        return "gmail-default"
+    slug = re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_")
+    if not slug:
+        slug = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+    return slug[:64]
+
+
+def get_gmail_pool_profile_dir(email: str, pool_root: Optional[Path] = None) -> Path:
+    """Return the dedicated Chromium profile folder for a pooled Gmail account."""
+    root = Path(pool_root) if pool_root is not None else GMAIL_POOL_DIR
+    return root / gmail_email_to_slug(email)
+
+
+def load_gmail_pool(pool_file: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Load the Gmail pool list from JSON storage."""
+    target = Path(pool_file) if pool_file is not None else GMAIL_POOL_FILE
+    if not target.exists():
+        return []
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict) and str(x.get("email", "")).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def save_gmail_pool(entries: list[dict[str, Any]], pool_file: Optional[Path] = None) -> None:
+    """Persist the Gmail pool list atomically as UTF-8 JSON."""
+    target = Path(pool_file) if pool_file is not None else GMAIL_POOL_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(target)
+
+
+def _next_gmail_pool_id(entries: list[dict[str, Any]]) -> str:
+    max_num = 0
+    for rec in entries:
+        rid = str(rec.get("id", ""))
+        m = re.search(r"(\d+)$", rid)
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"gmail-{max_num + 1:03d}"
+
+
+def upsert_gmail_pool_entry(
+    email: str,
+    password: str = "",
+    totp_secret: str = "",
+    pool_file: Optional[Path] = None,
+    pool_root: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Add a new Gmail account (with its own Chromium profile folder) or update an existing one."""
+    cleaned_email = (email or "").strip().lower()
+    if not cleaned_email or "@" not in cleaned_email:
+        raise ValueError("Alamat Gmail tidak valid.")
+
+    entries = load_gmail_pool(pool_file=pool_file)
+    profile_path = get_gmail_pool_profile_dir(cleaned_email, pool_root=pool_root)
+    rel_profile = _format_rel_path(profile_path)
+    if rel_profile == "-" or not rel_profile:
+        rel_profile = str(profile_path)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    for rec in entries:
+        if str(rec.get("email", "")).strip().lower() == cleaned_email:
+            if password:
+                rec["password"] = password
+            if totp_secret:
+                rec["totp_secret"] = totp_secret.strip()
+            rec.setdefault("profile_dir", rel_profile)
+            rec.setdefault("status", GMAIL_POOL_STATUS_ACTIVE)
+            rec.setdefault("fail_reason", "")
+            rec.setdefault("fail_count", 0)
+            rec.setdefault("success_count", 0)
+            rec.setdefault("last_used_at", "")
+            save_gmail_pool(entries, pool_file=pool_file)
+            return rec
+
+    entry: dict[str, Any] = {
+        "id": _next_gmail_pool_id(entries),
+        "email": cleaned_email,
+        "password": password or "",
+        "totp_secret": (totp_secret or "").strip(),
+        "profile_dir": rel_profile,
+        "status": GMAIL_POOL_STATUS_ACTIVE,
+        "fail_reason": "",
+        "fail_count": 0,
+        "success_count": 0,
+        "last_used_at": "",
+        "created_at": now_str,
+    }
+    entries.append(entry)
+    save_gmail_pool(entries, pool_file=pool_file)
+    return entry
+
+
+def resolve_gmail_pool_profile_path(entry: dict[str, Any]) -> Path:
+    """Resolve an entry's stored `profile_dir` into an absolute Path."""
+    raw = str(entry.get("profile_dir", "")).strip()
+    if raw:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = BASE_DIR / p
+        return p
+    return get_gmail_pool_profile_dir(str(entry.get("email", "")))
+
+
+def delete_gmail_pool_entry(
+    email_or_id: str,
+    pool_file: Optional[Path] = None,
+) -> bool:
+    """Remove a Gmail entry from the pool JSON without deleting its Chromium profile folder."""
+    needle = (email_or_id or "").strip().lower()
+    if not needle:
+        return False
+    entries = load_gmail_pool(pool_file=pool_file)
+    kept = [
+        rec for rec in entries
+        if str(rec.get("id", "")).strip().lower() != needle
+        and str(rec.get("email", "")).strip().lower() != needle
+    ]
+    if len(kept) == len(entries):
+        return False
+    save_gmail_pool(kept, pool_file=pool_file)
+    return True
+
+
+def mark_gmail_pool_status(
+    email_or_id: str,
+    status: str,
+    reason: str = "",
+    pool_file: Optional[Path] = None,
+    increment_success: bool = False,
+    increment_fail: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Update a pooled Gmail's status (`active`/`blocked`), reason, counters, and timestamp."""
+    needle = (email_or_id or "").strip().lower()
+    if not needle:
+        return None
+    norm_status = GMAIL_POOL_STATUS_BLOCKED if status == GMAIL_POOL_STATUS_BLOCKED else GMAIL_POOL_STATUS_ACTIVE
+    entries = load_gmail_pool(pool_file=pool_file)
+    target: Optional[dict[str, Any]] = None
+    for rec in entries:
+        if (
+            str(rec.get("id", "")).strip().lower() == needle
+            or str(rec.get("email", "")).strip().lower() == needle
+        ):
+            target = rec
+            break
+    if target is None:
+        return None
+
+    target["status"] = norm_status
+    target["fail_reason"] = (reason or "").strip()[:240] if norm_status == GMAIL_POOL_STATUS_BLOCKED else ""
+    target["last_used_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if increment_success:
+        target["success_count"] = int(target.get("success_count", 0) or 0) + 1
+    if increment_fail:
+        target["fail_count"] = int(target.get("fail_count", 0) or 0) + 1
+    save_gmail_pool(entries, pool_file=pool_file)
+    return target
+
+
+def pick_random_active_gmail(
+    pool_file: Optional[Path] = None,
+    exclude_emails: Optional[set[str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Randomly pick one active Gmail account from the pool, skipping blocked or excluded ones."""
+    excluded = {str(e).strip().lower() for e in (exclude_emails or set()) if str(e).strip()}
+    entries = load_gmail_pool(pool_file=pool_file)
+    candidates = [
+        rec for rec in entries
+        if str(rec.get("status", GMAIL_POOL_STATUS_ACTIVE)).strip().lower() == GMAIL_POOL_STATUS_ACTIVE
+        and str(rec.get("email", "")).strip().lower() not in excluded
+    ]
+    if not candidates:
+        return None
+    return _SYS_RNG.choice(candidates)
 
 
 # ---------------------------------------------------------------------------
@@ -1129,11 +1329,14 @@ def open_profile_for_setup(
     profile_dir: Path = DEFAULT_GMAIL_PROFILE_DIR,
     vpn_extension_path: str = "",
     log: Callable[[str], None] = print,
+    start_url: str = "https://accounts.google.com",
+    label: str = "Gmail",
 ) -> None:
-    """Open the single persistent Gmail profile directly (no Playwright/CDP flags) for 1x Gmail login."""
+    """Open a persistent Chromium profile directly (no Playwright/CDP flags) for 1x login."""
+    profile_dir = Path(profile_dir)
     profile_dir.mkdir(parents=True, exist_ok=True)
     check_profile_lock(profile_dir, log=log)
-    log(f"Membuka browser profil Gmail (tanpa CDP) di: {profile_dir}")
+    log(f"Membuka browser profil {label} (tanpa CDP) di: {profile_dir}")
 
     exe_path = _find_chrome_executable()
     if not exe_path:
@@ -1151,12 +1354,29 @@ def open_profile_for_setup(
             f"--disable-extensions-except={ext_path}",
             f"--load-extension={ext_path}",
         ])
-    cmd.append("https://accounts.google.com")
+    if start_url and start_url.strip():
+        cmd.append(start_url.strip())
 
-    log("Silakan login Gmail di browser profil ini. Tutup browser jika sudah selesai.")
+    log(f"Silakan login {label} di browser profil ini. Tutup browser jika sudah selesai.")
     proc = subprocess.Popen(cmd)
     proc.wait()
-    log("Browser profil Gmail ditutup.")
+    log(f"Browser profil {label} ditutup.")
+
+
+def open_domain_otp_profile_for_setup(
+    profile_dir: Path = DEFAULT_DOMAIN_OTP_PROFILE_DIR,
+    url: str = "",
+    log: Callable[[str], None] = print,
+) -> None:
+    """Open the separate persistent Chromium profile dedicated to Domain Email OTP webmail."""
+    target_url = (url or "").strip() or "https://mail.google.com"
+    open_profile_for_setup(
+        profile_dir=Path(profile_dir),
+        vpn_extension_path="",
+        log=log,
+        start_url=target_url,
+        label="OTP Domain Email",
+    )
 
 
 def _windows_anti_flicker_args() -> list[str]:
@@ -1761,76 +1981,91 @@ def fetch_latest_otp_from_gmail(
     log: Callable[[str], None] = print,
     timeout_sec: int = 60,
     exclude_otps: Optional[set[str]] = None,
+    inbox_url: str = "https://mail.google.com/mail/u/0/#inbox",
+    source_label: str = "Gmail",
 ) -> Optional[str]:
     """
-    Fetch the latest 6-digit OTP from the dedicated Gmail persistent context (`profiles/gmail-main`),
-    completely isolated from the Muse AI browser context.
-
-    Smartly selects the OTP email row among the top inbox rows (skipping Meta non-OTP alerts like
-    'Did you just remove/add an email address?'), reads the newest message in Conversation View,
-    and reliably deletes the email/thread immediately after reading so stale codes never pile up.
+    Fetch the latest 6-digit OTP from a dedicated persistent Chromium context
+    (either the Gmail OTP profile or the separate Domain Email OTP profile).
     """
     excluded = {str(x).strip() for x in (exclude_otps or set()) if str(x).strip()}
-    log("Menunggu 3 detik agar email OTP masuk ke Gmail (profil terpisah)...")
+    target_url = (inbox_url or "").strip() or "https://mail.google.com/mail/u/0/#inbox"
+    is_gmail_inbox = "mail.google.com" in target_url.lower()
+
+    log(f"Menunggu 3 detik agar email OTP masuk ke {source_label} (profil terpisah)...")
     time.sleep(3)
-    log("Membuka Gmail Inbox di profil terpisah untuk mengambil OTP...")
+    log(f"Membuka Inbox {source_label} ({target_url}) di profil terpisah untuk mengambil OTP...")
 
     open_pages = [p for p in getattr(gmail_context, "pages", []) if not p.is_closed()]
     gmail_page = open_pages[0] if open_pages else gmail_context.new_page()
 
-    gmail_page.goto("https://mail.google.com/mail/u/0/#inbox", wait_until="domcontentloaded")
-    gmail_page.locator('div[role="main"]').first.wait_for(state="visible", timeout=20000)
+    gmail_page.goto(target_url, wait_until="domcontentloaded")
+    if is_gmail_inbox:
+        gmail_page.locator('div[role="main"]').first.wait_for(state="visible", timeout=20000)
 
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         try:
-            gmail_page.locator("tr.zA").first.wait_for(state="visible", timeout=6000)
-            row_idx = _pick_best_otp_inbox_row_index(gmail_page, max_rows=6)
-            target_row = gmail_page.locator("tr.zA").nth(row_idx)
-            target_row.click(timeout=3000)
+            if is_gmail_inbox:
+                gmail_page.locator("tr.zA").first.wait_for(state="visible", timeout=6000)
+                row_idx = _pick_best_otp_inbox_row_index(gmail_page, max_rows=6)
+                target_row = gmail_page.locator("tr.zA").nth(row_idx)
+                target_row.click(timeout=3000)
 
-            try:
-                gmail_page.locator("div.a3s.aiL, div.adn, div.gs").first.wait_for(state="visible", timeout=4000)
-            except Exception:
-                time.sleep(1)
+                try:
+                    gmail_page.locator("div.a3s.aiL, div.adn, div.gs").first.wait_for(state="visible", timeout=4000)
+                except Exception:
+                    time.sleep(1)
 
-            # Prefer `div.a3s.aiL` (exact message body) and take the LAST (newest) message in Conversation View
-            body_text = gmail_page.evaluate(
-                """() => {
-                    const bodies = document.querySelectorAll('div.a3s.aiL');
-                    if (bodies.length > 0) {
-                        return (bodies[bodies.length - 1].innerText || bodies[bodies.length - 1].textContent || '');
-                    }
-                    const msgs = document.querySelectorAll('div.adn, div.gs');
-                    if (msgs.length > 0) {
-                        return (msgs[msgs.length - 1].innerText || msgs[msgs.length - 1].textContent || '');
-                    }
-                    return '';
-                }"""
-            )
-            if body_text:
-                match = re.search(r"\b(\d{6})\b", str(body_text))
-                if match:
-                    otp = match.group(1)
-                    if otp in excluded:
-                        log(f"[Gmail] OTP lama ({otp}) terdeteksi di baris #{row_idx + 1} — menghapus email lama lalu menunggu OTP baru...")
+                # Prefer `div.a3s.aiL` (exact message body) and take the LAST (newest) message in Conversation View
+                body_text = gmail_page.evaluate(
+                    """() => {
+                        const bodies = document.querySelectorAll('div.a3s.aiL');
+                        if (bodies.length > 0) {
+                            return (bodies[bodies.length - 1].innerText || bodies[bodies.length - 1].textContent || '');
+                        }
+                        const msgs = document.querySelectorAll('div.adn, div.gs');
+                        if (msgs.length > 0) {
+                            return (msgs[msgs.length - 1].innerText || msgs[msgs.length - 1].textContent || '');
+                        }
+                        return '';
+                    }"""
+                )
+                if body_text:
+                    match = re.search(r"\b(\d{6})\b", str(body_text))
+                    if match:
+                        otp = match.group(1)
+                        if otp in excluded:
+                            log(f"[{source_label}] OTP lama ({otp}) terdeteksi di baris #{row_idx + 1} — menghapus email lama lalu menunggu OTP baru...")
+                            _delete_current_gmail_message(gmail_page, log=log, fallback_row_index=row_idx)
+                            time.sleep(3)
+                            gmail_page.goto(target_url, wait_until="domcontentloaded")
+                            continue
+
+                        log(f"[{source_label}] OTP ditemukan: {otp} (baris #{row_idx + 1}). Menghapus email OTP agar tidak menumpuk...")
                         _delete_current_gmail_message(gmail_page, log=log, fallback_row_index=row_idx)
-                        time.sleep(3)
-                        gmail_page.goto("https://mail.google.com/mail/u/0/#inbox", wait_until="domcontentloaded")
-                        continue
-
-                    log(f"[Gmail] OTP ditemukan: {otp} (baris #{row_idx + 1}). Menghapus email OTP agar tidak menumpuk...")
-                    _delete_current_gmail_message(gmail_page, log=log, fallback_row_index=row_idx)
-                    time.sleep(0.4)
-                    return otp
+                        time.sleep(0.4)
+                        return otp
+            else:
+                # Generic webmail fallback for custom domain OTP Chromium profile
+                time.sleep(2)
+                body_text = gmail_page.evaluate(
+                    "() => (document.body && (document.body.innerText || document.body.textContent)) || ''"
+                )
+                if body_text:
+                    matches = re.findall(r"\b(\d{6})\b", str(body_text))
+                    for otp in matches:
+                        if otp not in excluded:
+                            log(f"[{source_label}] OTP 6 digit ditemukan: {otp}")
+                            return otp
         except Exception:
             pass
 
-        log("OTP belum ditemukan, menunggu 3 detik lalu reload inbox...")
+        log(f"OTP belum ditemukan di {source_label}, menunggu 3 detik lalu reload inbox...")
         time.sleep(3)
-        gmail_page.goto("https://mail.google.com/mail/u/0/#inbox", wait_until="domcontentloaded")
+        gmail_page.goto(target_url, wait_until="domcontentloaded")
 
-    log("Timeout menunggu OTP di Gmail.")
+    log(f"Timeout menunggu OTP di {source_label}.")
     return None
 
 
@@ -2450,6 +2685,8 @@ def _swap_meta_contact_email(
     get_gmail_context: Callable[[], Any],
     log: Callable[[str], None] = print,
     exclude_otps: Optional[set[str]] = None,
+    get_domain_otp_context: Optional[Callable[[], Any]] = None,
+    domain_otp_url: str = "",
 ) -> bool:
     """
     Fase 3B: Open Meta Account (`accountscenter.meta.com`) from Muse Settings ->
@@ -2603,13 +2840,20 @@ def _swap_meta_contact_email(
         _wait_for_any_text(meta_page, ["enter your confirmation code", "confirmation code"], timeout_sec=15)
         time.sleep(0.5)
 
+        otp_ctx_getter = get_domain_otp_context if get_domain_otp_context is not None else get_gmail_context
+        otp_source = "OTP Domain" if get_domain_otp_context is not None else "Gmail"
+        otp_inbox_url = (domain_otp_url or "").strip() if get_domain_otp_context is not None else "https://mail.google.com/mail/u/0/#inbox"
+        if not otp_inbox_url:
+            otp_inbox_url = "https://mail.google.com/mail/u/0/#inbox"
         verify_code = fetch_latest_otp_from_gmail(
-            get_gmail_context(),
+            otp_ctx_getter(),
             log=log,
             exclude_otps=exclude_otps,
+            inbox_url=otp_inbox_url,
+            source_label=otp_source,
         )
         if not verify_code:
-            log("PERINGATAN: Kode konfirmasi email Meta tidak ditemukan di Gmail.")
+            log(f"PERINGATAN: Kode konfirmasi email Meta tidak ditemukan di {otp_source}.")
             return False
 
         meta_page.bring_to_front()
@@ -3102,8 +3346,12 @@ def run_automation(
     """Execute the full A-Z Muse AI registration automation via lightweight Playwright + isolated Gmail OTP profile."""
     gmail_profile = Path(config.gmail_profile_dir)
     gmail_profile.mkdir(parents=True, exist_ok=True)
+    domain_otp_profile = Path(config.domain_otp_profile_dir)
+    domain_otp_profile.mkdir(parents=True, exist_ok=True)
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     check_profile_lock(gmail_profile, log=log)
+    if domain_otp_profile.resolve() != gmail_profile.resolve():
+        check_profile_lock(domain_otp_profile, log=log)
 
     existing_records = load_accounts_registry()
     account_id, account_num = _next_account_id(existing_records)
@@ -3113,12 +3361,14 @@ def run_automation(
     status = "FAILED"
     log(f"Akun baru: {account_label} (Session ringan: {_format_rel_path(session_file)})")
     log(f"Profil Gmail OTP (terpisah): {gmail_profile}")
+    log(f"Profil OTP Domain Email (terpisah): {domain_otp_profile}")
 
     with sync_playwright() as pw:
         # Lightweight ephemeral Chromium for Muse AI (zero disk profile folder bloat)
         muse_browser = _launch_lightweight_browser(pw, log=log, label=account_label, headless=config.headless)
         muse_context = muse_browser.new_context(no_viewport=True)
         gmail_context: Optional[BrowserContext] = None
+        domain_otp_context: Optional[BrowserContext] = None
 
         def get_gmail_context() -> BrowserContext:
             nonlocal gmail_context
@@ -3128,10 +3378,25 @@ def run_automation(
                     gmail_profile,
                     vpn_extension_path="",
                     log=log,
-                    label="Gmail OTP",
+                    label=f"Gmail OTP ({config.gmail_email or 'default'})",
                     headless=config.headless,
                 )
             return gmail_context
+
+        def get_domain_otp_context() -> BrowserContext:
+            nonlocal domain_otp_context
+            if domain_otp_profile.resolve() == gmail_profile.resolve():
+                return get_gmail_context()
+            if domain_otp_context is None or not _is_context_alive(domain_otp_context):
+                domain_otp_context = _launch_persistent_browser(
+                    pw,
+                    domain_otp_profile,
+                    vpn_extension_path="",
+                    log=log,
+                    label="OTP Domain Email",
+                    headless=config.headless,
+                )
+            return domain_otp_context
 
         try:
             muse_page: Page = muse_context.new_page()
@@ -3320,6 +3585,8 @@ def run_automation(
                     get_gmail_context=get_gmail_context,
                     log=log,
                     exclude_otps={signup_otp} if signup_otp else None,
+                    get_domain_otp_context=get_domain_otp_context,
+                    domain_otp_url=config.domain_otp_url,
                 )
                 log("Fase 3 selesai.")
             else:
@@ -3364,10 +3631,15 @@ def run_automation(
             )
             save_account_record(config, status, log, session_file=session_file)
 
-            # Tutup browser Gmail OTP lebih dulu karena tugas OTP sudah selesai
+            # Tutup browser Gmail OTP & OTP Domain lebih dulu karena tugas OTP sudah selesai
             if gmail_context is not None:
                 try:
                     gmail_context.close()
+                except Exception:
+                    pass
+            if domain_otp_context is not None:
+                try:
+                    domain_otp_context.close()
                 except Exception:
                     pass
 
